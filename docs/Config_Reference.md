@@ -3377,6 +3377,45 @@ watched component.
 #   default stepper is all of them.
 ```
 
+### [rule_fan]
+
+A fan that combines the rules of [heater_fan](#heater_fan) and
+[controller_fan](#controller_fan), running at the highest speed any
+configured rule requests (one may define any number of sections with
+a "rule_fan" prefix). At least one rule must be configured.
+
+```
+[rule_fan my_fan]
+#pin:
+#max_power:
+#shutdown_speed:
+#cycle_time:
+#hardware_pwm:
+#kick_start_time:
+#off_below:
+#tachometer_pin:
+#tachometer_ppr:
+#tachometer_poll_interval:
+#enable_pin:
+#   See the "fan" section for a description of the above parameters.
+#   The default shutdown_speed is 1.0 when hot_heaters is set.
+#hot_heaters:
+#   Heaters that turn the fan on while they have a target temperature
+#   or are above hot_temp (the heater_fan rule).
+#hot_temp: 50.0
+#hot_speed: 1.0
+#active_steppers:
+#active_heaters:
+#   Steppers that turn the fan on while enabled, and heaters that turn
+#   it on while they have a target temperature (the controller_fan
+#   rule). Only the listed steppers and heaters are considered.
+#active_speed: 1.0
+#idle_speed:
+#   The speed after the steppers and heaters are off, for idle_timeout
+#   seconds. The default is active_speed.
+#idle_timeout: 30
+```
+
 ### [temperature_fan]
 
 Temperature-triggered cooling fans (one may define any number of

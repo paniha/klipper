@@ -1,0 +1,13 @@
+# A fan combining the heater-hot and motors-active rules
+CONFIG rule_fan.cfg
+DICTIONARY atmega2560.dict
+
+G28
+G1 X20 Y20 F6000
+G4 P1500
+M18
+G4 P4000
+SET_HEATER_TEMPERATURE HEATER=extruder TARGET=40
+G4 P1500
+SET_HEATER_TEMPERATURE HEATER=extruder TARGET=0
+G4 P1500

@@ -10,10 +10,11 @@ RULE_INTERVAL = 1.
 
 # Rule: run while any listed heater has a target or is above a temperature
 class HeaterHotRule:
-    def __init__(self, config, printer, speed, default_heaters=("extruder",)):
+    def __init__(self, config, printer, speed, default_heaters=("extruder",),
+                 heater_option="heater", temp_option="heater_temp"):
         self.printer = printer
-        self.heater_names = config.getlist("heater", default_heaters)
-        self.heater_temp = config.getfloat("heater_temp", 50.0)
+        self.heater_names = config.getlist(heater_option, default_heaters)
+        self.heater_temp = config.getfloat(temp_option, 50.0)
         self.speed = speed
         self.heaters = []
     def handle_ready(self):
@@ -29,10 +30,14 @@ class HeaterHotRule:
 # Rule: run while steppers are enabled or a heater has a target, then
 # at an idle speed for a number of seconds
 class MotorsActiveRule:
-    def __init__(self, config, printer, speed, idle_speed, idle_timeout):
+    def __init__(self, config, printer, speed, idle_speed, idle_timeout,
+                 stepper_option="stepper", heater_option="heater",
+                 default_heaters=("extruder",), all_steppers_default=True):
         self.printer = printer
-        self.stepper_names = config.getlist("stepper", None)
-        self.heater_names = config.getlist("heater", ("extruder",))
+        self.stepper_names = config.getlist(stepper_option, None)
+        if self.stepper_names is None and not all_steppers_default:
+            self.stepper_names = []
+        self.heater_names = config.getlist(heater_option, default_heaters)
         self.stepper_enable = printer.load_object(config, 'stepper_enable')
         self.speed = speed
         self.idle_speed = idle_speed
