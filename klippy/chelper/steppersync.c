@@ -11,6 +11,7 @@
 // mcu step queue is ordered between steppers so that no stepper
 // starves the other steppers of space in the mcu step queue.
 
+#include <errno.h> // errno
 #include <pthread.h> // pthread_mutex_lock
 #include <stddef.h> // offsetof
 #include <stdlib.h> // malloc
@@ -175,16 +176,25 @@ syncemitter_alloc(char name[16], int alloc_stepcompress)
     se->sc = stepcompress_alloc(&se->msg_queue);
     int ret = pthread_mutex_init(&se->lock, NULL);
     if (ret)
-        goto fail;
+        goto fail_mutex;
     ret = pthread_cond_init(&se->cond, NULL);
     if (ret)
-        goto fail;
+        goto fail_cond;
     ret = pthread_create(&se->tid, NULL, se_background_thread, se);
     if (ret)
-        goto fail;
+        goto fail_thread;
     return se;
-fail:
+fail_thread:
+    pthread_cond_destroy(&se->cond);
+fail_cond:
+    pthread_mutex_destroy(&se->lock);
+fail_mutex:
+    // pthread functions return the error code instead of setting errno
+    errno = ret;
     report_errno("se alloc", ret);
+    stepcompress_free(se->sc);
+    message_queue_free(&se->msg_queue);
+    free(se);
     return NULL;
 }
 

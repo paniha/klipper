@@ -87,6 +87,9 @@ class PrinterMotionQueuing:
         ffi_main, ffi_lib = chelper.get_ffi()
         se = ffi_lib.steppersync_alloc_syncemitter(ss, thread_name,
                                                    alloc_stepcompress)
+        if se == ffi_main.NULL:
+            raise self.printer.config_error(
+                "Unable to allocate step generation for '%s'" % (name,))
         self.syncemitter_to_name[se] = name
         self.syncemitters.append(se)
         return se
