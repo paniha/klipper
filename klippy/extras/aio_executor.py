@@ -30,6 +30,8 @@ class Executor:
         self._thread_name = thread_name[:15]
         self._set_thread_name = chelper.get_ffi()[1].set_thread_name
         self._thread = Thread(target=self._main)
+        # Don't let an idle worker thread keep the process alive
+        self._thread.daemon = True
         self._wait_for_work = True
         self._thread.start()
     def _main(self):
@@ -45,7 +47,8 @@ class Executor:
             try:
                 res = fn(*args, **kwargs)
                 self.reactor.async_complete(completion, (res, None))
-            except Exception as e:
+            except BaseException as e:
+                # Always wake the caller, even on unusual exceptions
                 self.reactor.async_complete(completion, (None, e))
     def submit(self, fn, *args, **kwargs):
         if not self._wait_for_work:
@@ -53,7 +56,7 @@ class Executor:
         completion = self.reactor.completion()
         self._queue.put_nowait((completion, fn, args, kwargs))
         result, exc = completion.wait()
-        if exc:
+        if exc is not None:
             raise exc
         return result
     def wrap_obj(self, object):
