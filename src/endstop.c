@@ -8,6 +8,7 @@
 #include "board/gpio.h" // struct gpio
 #include "board/irq.h" // irq_disable
 #include "command.h" // DECL_COMMAND
+#include "endstop.h" // endstop_oid_pin
 #include "sched.h" // struct timer
 #include "trsync.h" // trsync_do_trigger
 
@@ -70,6 +71,15 @@ command_config_endstop(uint32_t *args)
     e->pin = gpio_in_setup(args[1], args[2]);
 }
 DECL_COMMAND(command_config_endstop, "config_endstop oid=%c pin=%c pull_up=%c");
+
+// Return the input pin of an endstop, so that other code (such as
+// buttons.c) can watch the same pin without configuring it again
+struct gpio_in
+endstop_oid_pin(uint8_t oid)
+{
+    struct endstop *e = oid_lookup(oid, command_config_endstop);
+    return e->pin;
+}
 
 // Home an axis
 void

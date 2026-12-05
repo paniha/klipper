@@ -15,6 +15,7 @@ RETRANSMIT_COUNT = 50
 
 class MCU_buttons:
     def __init__(self, printer, mcu):
+        self.printer = printer
         self.reactor = printer.get_reactor()
         self.mcu = mcu
         self.mcu.register_config_callback(self.build_config)
@@ -38,7 +39,20 @@ class MCU_buttons:
         self.oid = self.mcu.create_oid()
         self.mcu.add_config_cmd("config_buttons oid=%d button_count=%d" % (
             self.oid, len(self.pin_list)))
+        add_endstop = self.mcu.try_lookup_command(
+            "buttons_add_endstop oid=%c pos=%c endstop_oid=%c")
         for i, (pin, pull_up) in enumerate(self.pin_list):
+            mcu_endstop = self.mcu.lookup_endstop(pin)
+            if mcu_endstop is not None and add_endstop is not None:
+                # Watch the pin the endstop has already configured
+                self.mcu.add_config_cmd(
+                    "buttons_add_endstop oid=%d pos=%d endstop_oid=%d" % (
+                        self.oid, i, mcu_endstop.get_oid()), is_init=True)
+                continue
+            if mcu_endstop is not None:
+                # Older MCU code: configure the shared pin a second time
+                pconfig = self.printer.lookup_object('configfile')
+                pconfig.deprecate_mcu_code(self.mcu, 'buttons_add_endstop')
             self.mcu.add_config_cmd(
                 "buttons_add oid=%d pos=%d pin=%s pull_up=%d" % (
                     self.oid, i, pin, pull_up), is_init=True)
@@ -312,7 +326,8 @@ class PrinterButtons:
         mcu = mcu_name = None
         pin_params_list = []
         for pin in pins:
-            pin_params = ppins.lookup_pin(pin, can_invert=True, can_pullup=True)
+            pin_params = ppins.lookup_pin(pin, can_invert=True, can_pullup=True,
+                                          share_type='input')
             if mcu is not None and pin_params['chip'] != mcu:
                 raise ppins.error("button pins must be on same mcu")
             mcu = pin_params['chip']

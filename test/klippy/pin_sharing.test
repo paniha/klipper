@@ -1,0 +1,26 @@
+# Pins shared between an endstop and a digital input (no
+# duplicate_pin_override needed)
+CONFIG pin_sharing.cfg
+DICTIONARY atmega2560.dict
+
+# Home on the shared Z endstop and query both views of it
+G28
+QUERY_ENDSTOPS
+QUERY_INPUT INPUT="gcode_button z_switch"
+QUERY_BUTTON BUTTON=z_switch
+
+# Home the feeder on the shared filament sensor pin
+MANUAL_STEPPER STEPPER=feeder ENABLE=1
+MANUAL_STEPPER STEPPER=feeder SET_POSITION=0
+MANUAL_STEPPER STEPPER=feeder MOVE=-50 SPEED=20 STOP_ON_ENDSTOP=home
+MANUAL_STEPPER STEPPER=feeder MOVE=10 SPEED=20
+QUERY_FILAMENT_SENSOR SENSOR=gate
+SET_FILAMENT_SENSOR SENSOR=gate ENABLE=0
+MANUAL_STEPPER STEPPER=feeder ENABLE=0
+
+# Home the selector on the switch that is also a button
+MANUAL_STEPPER STEPPER=selector ENABLE=1
+MANUAL_STEPPER STEPPER=selector SET_POSITION=100
+MANUAL_STEPPER STEPPER=selector MOVE=-10 SPEED=20 STOP_ON_ENDSTOP=home
+QUERY_BUTTON BUTTON=selector_switch
+MANUAL_STEPPER STEPPER=selector ENABLE=0

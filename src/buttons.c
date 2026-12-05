@@ -8,6 +8,7 @@
 #include "board/gpio.h" // struct gpio_in
 #include "board/irq.h" // irq_disable
 #include "command.h" // DECL_COMMAND
+#include "endstop.h" // endstop_oid_pin
 #include "sched.h" // struct timer
 
 struct buttons {
@@ -94,6 +95,20 @@ command_buttons_add(uint32_t *args)
 }
 DECL_COMMAND(command_buttons_add,
              "buttons_add oid=%c pos=%c pin=%u pull_up=%c");
+
+// Watch the pin of an existing endstop, so one pin can be both an
+// endstop and a button without being configured twice
+void
+command_buttons_add_endstop(uint32_t *args)
+{
+    struct buttons *b = oid_lookup(args[0], command_config_buttons);
+    uint8_t pos = args[1];
+    if (pos >= b->button_count)
+        shutdown("Set button past maximum button count");
+    b->pins[pos] = endstop_oid_pin(args[2]);
+}
+DECL_COMMAND(command_buttons_add_endstop,
+             "buttons_add_endstop oid=%c pos=%c endstop_oid=%c");
 
 void
 command_buttons_query(uint32_t *args)

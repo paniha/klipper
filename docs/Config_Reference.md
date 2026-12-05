@@ -2107,6 +2107,12 @@ for diagnostic and debugging purposes. This section is not needed
 where Klipper supports using the same pin multiple times, and using
 this override may cause confusing and unexpected results.
 
+This section is not needed for a pin that is both an endstop and a
+digital input (for example, a filament sensor that is also the home
+switch of a filament feeder, or a Z switch that is also a
+[gcode_button](#gcode_button)). One endstop and one input may share a
+pin as long as both use the same pull-up and invert settings.
+
 ```
 [duplicate_pin_override]
 pins:
@@ -3680,7 +3686,9 @@ changes state). You can check the state of the button by using
 ```
 [gcode_button my_gcode_button]
 pin:
-#   The pin on which the button is connected. This parameter must be
+#   The pin on which the button is connected. The pin may also be the
+#   endstop_pin of a stepper or probe, in which case the button
+#   reports the live state of that endstop. This parameter must be
 #   provided.
 #analog_range:
 #   Two comma separated resistances (in Ohms) specifying the minimum
@@ -5182,8 +5190,9 @@ more information.
 #   this long to activate. If the switch is toggled on/off during this delay,
 #   the event is ignored. Default is 0.
 #switch_pin:
-#   The pin on which the switch is connected. This parameter must be
-#   provided.
+#   The pin on which the switch is connected. The pin may also be the
+#   endstop_pin of a stepper (for example, a filament feeder that
+#   homes on this sensor). This parameter must be provided.
 #analog_range:
 #analog_pullup_resistor:
 #   Read the switch from an ADC pin instead; see the gcode_button

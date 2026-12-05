@@ -57,6 +57,10 @@ class PinResolver:
 # Pin to chip mapping
 ######################################################################
 
+# Pin claims that may share one pin: an endstop, and a digital input
+# (button, filament sensor) that reports changes of the same pin
+WATCHED_ENDSTOP = ('endstop', 'input')
+
 class PrinterPins:
     error = error
     def __init__(self):
@@ -102,19 +106,32 @@ class PrinterPins:
             share_params = self.active_pins[share_name]
             if share_name in self.allow_multi_use_pins:
                 pass
-            elif share_type is None or share_type != share_params['share_type']:
+            elif not self._can_share(share_params, share_type):
                 raise error("pin %s used multiple times in config" % (pin,))
             elif (pin_params['invert'] != share_params['invert']
                   or pin_params['pullup'] != share_params['pullup']):
                 raise error("Shared pin %s must have same polarity" % (pin,))
+            share_params['share_types'].append(share_type)
             return share_params
         pin_params['share_type'] = share_type
+        pin_params['share_types'] = [share_type]
         self.active_pins[share_name] = pin_params
         return pin_params
+    def _can_share(self, share_params, share_type):
+        if share_type is None:
+            return False
+        share_types = share_params['share_types']
+        if share_type in WATCHED_ENDSTOP:
+            # One endstop and one input watching it may share a pin
+            return (share_type not in share_types
+                    and all(t in WATCHED_ENDSTOP for t in share_types))
+        return share_type == share_params['share_type']
     def setup_pin(self, pin_type, pin_desc):
         can_invert = pin_type in ['endstop', 'digital_out', 'pwm']
         can_pullup = pin_type in ['endstop']
-        pin_params = self.lookup_pin(pin_desc, can_invert, can_pullup)
+        share_type = 'endstop' if pin_type == 'endstop' else None
+        pin_params = self.lookup_pin(pin_desc, can_invert, can_pullup,
+                                     share_type)
         return pin_params['chip'].setup_pin(pin_type, pin_params)
     def reset_pin_sharing(self, pin_params):
         share_name = "%s:%s" % (pin_params['chip_name'], pin_params['pin'])

@@ -355,6 +355,8 @@ class MCU_endstop:
         self._dispatch = TriggerDispatch(mcu)
     def get_mcu(self):
         return self._mcu
+    def get_oid(self):
+        return self._oid
     def add_stepper(self, stepper):
         self._dispatch.add_stepper(stepper)
     def get_steppers(self):
@@ -1010,6 +1012,7 @@ class MCUConfigHelper:
         self._config_crc = 0
         self._mcu_freq = 0.
         self._reserved_move_slots = 0
+        self._endstops = {}
         # Register handlers
         printer.lookup_object('pins').register_chip(self._name, mcu)
         printer.register_event_handler("klippy:mcu_identify",
@@ -1128,7 +1131,12 @@ class MCUConfigHelper:
                'digital_out': MCU_digital_out, 'pwm': MCU_pwm, 'adc': MCU_adc}
         if pin_type not in pcs:
             raise pins.error("pin type %s not supported on mcu" % (pin_type,))
-        return pcs[pin_type](self._mcu, pin_params)
+        mcu_pin = pcs[pin_type](self._mcu, pin_params)
+        if pin_type == 'endstop':
+            self._endstops[pin_params['pin']] = mcu_pin
+        return mcu_pin
+    def lookup_endstop(self, pin):
+        return self._endstops.get(pin)
     def create_oid(self):
         self._verify_not_finalized()
         self._oid_count += 1
@@ -1185,6 +1193,8 @@ class MCU:
     # MCU Configuration wrappers
     def setup_pin(self, pin_type, pin_params):
         return self._config_helper.setup_pin(pin_type, pin_params)
+    def lookup_endstop(self, pin):
+        return self._config_helper.lookup_endstop(pin)
     def create_oid(self):
         return self._config_helper.create_oid()
     def register_config_callback(self, cb):
