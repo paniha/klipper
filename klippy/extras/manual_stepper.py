@@ -5,31 +5,30 @@
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import logging
 import stepper
-from . import force_move
+from . import aux_motion
 
-class ManualStepper:
+class ManualStepper(aux_motion.AuxAxisMotion):
     def __init__(self, config):
         self.printer = config.get_printer()
         self.name = config.get_name()
         if config.get('endstop_pin', None) is not None:
             self.can_home = True
-            self.rail = stepper.LookupRail(
+            rail = stepper.LookupRail(
                 config, need_position_minmax=False, default_position_endstop=0.)
-            self.steppers = self.rail.get_steppers()
+            steppers = rail.get_steppers()
         else:
             self.can_home = False
-            self.rail = stepper.PrinterStepper(config)
-            self.steppers = [self.rail]
+            rail = stepper.PrinterStepper(config)
+            steppers = [rail]
         self.velocity = config.getfloat('velocity', 5., above=0.)
-        self.accel = self.homing_accel = config.getfloat('accel', 0., minval=0.)
-        self.next_cmd_time = 0.
-        self.commanded_pos = 0.
+        self.accel = config.getfloat('accel', 0., minval=0.)
         self.pos_min = config.getfloat('position_min', None)
         self.pos_max = config.getfloat('position_max', None)
         # Setup iterative solver
-        self.motion_queuing = self.printer.load_object(config, 'motion_queuing')
-        self.trapq = self.motion_queuing.allocate_trapq()
-        self.trapq_append = self.motion_queuing.lookup_trapq_append()
+        self.printer.load_object(config, 'motion_queuing')
+        aux_motion.AuxAxisMotion.__init__(self, self.printer, rail, steppers)
+        self.homing_accel = self.accel
+        self.trapq_append = self.queue.trapq_append
         self.rail.setup_itersolve('cartesian_stepper_alloc', 1., 0., 0.)
         self.rail.set_trapq(self.trapq)
         # Registered with toolhead as an axtra axis
@@ -44,40 +43,10 @@ class ManualStepper:
                                    desc=self.cmd_MANUAL_STEPPER_help)
     def get_name(self):
         return self.name
-    def sync_print_time(self):
-        toolhead = self.printer.lookup_object('toolhead')
-        print_time = toolhead.get_last_move_time()
-        if self.next_cmd_time > print_time:
-            toolhead.dwell(self.next_cmd_time - print_time)
-        else:
-            self.next_cmd_time = print_time
     def do_enable(self, enable):
         stepper_names = [s.get_name() for s in self.steppers]
         stepper_enable = self.printer.lookup_object('stepper_enable')
         stepper_enable.set_motors_enable(stepper_names, enable)
-    def do_set_position(self, setpos):
-        toolhead = self.printer.lookup_object('toolhead')
-        toolhead.flush_step_generation()
-        self.commanded_pos = setpos
-        self.rail.set_position([self.commanded_pos, 0., 0.])
-    def _submit_move(self, movetime, movepos, speed, accel):
-        cp = self.commanded_pos
-        dist = movepos - cp
-        axis_r, accel_t, cruise_t, cruise_v = force_move.calc_move_time(
-            dist, speed, accel)
-        self.trapq_append(self.trapq, movetime,
-                          accel_t, cruise_t, accel_t,
-                          cp, 0., 0., axis_r, 0., 0.,
-                          0., cruise_v, accel)
-        self.commanded_pos = movepos
-        return movetime + accel_t + cruise_t + accel_t
-    def do_move(self, movepos, speed, accel, sync=True):
-        self.sync_print_time()
-        self.next_cmd_time = self._submit_move(self.next_cmd_time, movepos,
-                                               speed, accel)
-        self.motion_queuing.note_mcu_movequeue_activity(self.next_cmd_time)
-        if sync:
-            self.sync_print_time()
     def do_homing_move(self, movepos, speed, accel,
                        probe_pos, triggered, check_trigger):
         if not self.can_home:
@@ -199,36 +168,6 @@ class ManualStepper:
         return self.axis_gcode_id
     def get_trapq(self):
         return self.trapq
-    # Toolhead wrappers to support homing
-    def flush_step_generation(self):
-        toolhead = self.printer.lookup_object('toolhead')
-        toolhead.flush_step_generation()
-    def get_position(self):
-        return [self.commanded_pos, 0., 0., 0.]
-    def set_position(self, newpos, homing_axes=""):
-        self.do_set_position(newpos[0])
-    def get_last_move_time(self):
-        self.sync_print_time()
-        return self.next_cmd_time
-    def dwell(self, delay):
-        self.next_cmd_time += max(0., delay)
-    def drip_move(self, newpos, speed, drip_completion):
-        # Submit move to trapq
-        self.sync_print_time()
-        start_time = self.next_cmd_time
-        end_time = self._submit_move(start_time, newpos[0],
-                                     speed, self.homing_accel)
-        # Drip updates to motors
-        self.motion_queuing.drip_update_time(start_time, end_time,
-                                             drip_completion)
-        # Clear trapq of any remaining parts of movement
-        self.motion_queuing.wipe_trapq(self.trapq)
-    def get_kinematics(self):
-        return self
-    def get_steppers(self):
-        return self.steppers
-    def calc_position(self, stepper_positions):
-        return [stepper_positions[self.rail.get_name()], 0., 0.]
 
 def load_config_prefix(config):
     return ManualStepper(config)

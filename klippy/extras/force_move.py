@@ -5,6 +5,7 @@
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import math, logging
 import chelper
+from . import aux_motion
 
 BUZZ_DISTANCE = 1.
 BUZZ_VELOCITY = BUZZ_DISTANCE / .250
@@ -12,20 +13,8 @@ BUZZ_RADIANS_DISTANCE = math.radians(1.)
 BUZZ_RADIANS_VELOCITY = BUZZ_RADIANS_DISTANCE / .250
 
 # Calculate a move's accel_t, cruise_t, and cruise_v
-def calc_move_time(dist, speed, accel):
-    axis_r = 1.
-    if dist < 0.:
-        axis_r = -1.
-        dist = -dist
-    if not accel or not dist:
-        return axis_r, 0., dist / speed, speed
-    max_cruise_v2 = dist * accel
-    if max_cruise_v2 < speed**2:
-        speed = math.sqrt(max_cruise_v2)
-    accel_t = speed / accel
-    accel_decel_d = accel_t * speed
-    cruise_t = (dist - accel_decel_d) / speed
-    return axis_r, accel_t, cruise_t, speed
+# Compatibility alias (moved to aux_motion)
+calc_move_time = aux_motion.calc_move_time
 
 class ForceMove:
     def __init__(self, config):
@@ -33,8 +22,8 @@ class ForceMove:
         self.steppers = {}
         # Setup iterative solver
         self.motion_queuing = self.printer.load_object(config, 'motion_queuing')
-        self.trapq = self.motion_queuing.allocate_trapq()
-        self.trapq_append = self.motion_queuing.lookup_trapq_append()
+        self.queue = aux_motion.PrivateMotionQueue(self.printer)
+        self.trapq = self.queue.get_trapq()
         ffi_main, ffi_lib = chelper.get_ffi()
         self.stepper_kinematics = ffi_main.gc(
             ffi_lib.cartesian_stepper_alloc(1., 0., 0.), ffi_lib.free)
@@ -78,17 +67,15 @@ class ForceMove:
         prev_sk = stepper.set_stepper_kinematics(self.stepper_kinematics)
         prev_trapq = stepper.set_trapq(self.trapq)
         stepper.set_position((0., 0., 0.))
-        axis_r, accel_t, cruise_t, cruise_v = calc_move_time(dist, speed, accel)
-        print_time = toolhead.get_last_move_time()
-        self.trapq_append(self.trapq, print_time, accel_t, cruise_t, accel_t,
-                          0., 0., 0., axis_r, 0., 0., 0., cruise_v, accel)
-        print_time = print_time + accel_t + cruise_t + accel_t
-        self.motion_queuing.note_mcu_movequeue_activity(print_time)
-        toolhead.dwell(accel_t + cruise_t + accel_t)
+        start_time = toolhead.get_last_move_time()
+        end_time, move_t = self.queue.append_move(start_time, 0., dist,
+                                                  speed, accel)
+        self.queue.note_activity(end_time)
+        toolhead.dwell(move_t)
         toolhead.flush_step_generation()
         stepper.set_trapq(prev_trapq)
         stepper.set_stepper_kinematics(prev_sk)
-        self.motion_queuing.wipe_trapq(self.trapq)
+        self.queue.wipe()
     cmd_STEPPER_BUZZ_help = "Oscillate a given stepper to help id it"
     def cmd_STEPPER_BUZZ(self, gcmd):
         stepper = self.lookup_stepper(gcmd.get('STEPPER'))
