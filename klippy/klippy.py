@@ -1,10 +1,13 @@
-#!/usr/bin/env python2
+#!/usr/bin/env python3
 # Main code for host side printer firmware
 #
 # Copyright (C) 2016-2026  Kevin O'Connor <kevin@koconnor.net>
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import sys, os, gc, optparse, logging, time, collections, importlib
+if sys.version_info < (3,):
+    sys.stderr.write("Klipper requires Python 3\n")
+    sys.exit(1)
 import util, reactor, queuelogger, msgproto
 import gcode, configfile, pins, mcu, toolhead, webhooks
 

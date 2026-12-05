@@ -3,7 +3,7 @@
 # Copyright (C) 2016-2024  Kevin O'Connor <kevin@koconnor.net>
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import sys, os, glob, re, time, logging, configparser, io
+import os, glob, re, time, logging, configparser, io
 
 error = configparser.Error
 
@@ -258,17 +258,10 @@ class ConfigFileReader:
             if pos >= 0:
                 lines[i] = line[:pos]
         sbuffer = io.StringIO('\n'.join(lines))
-        if sys.version_info.major >= 3:
-            fileconfig.read_file(sbuffer, filename)
-        else:
-            fileconfig.readfp(sbuffer, filename)
+        fileconfig.read_file(sbuffer, filename)
     def _create_fileconfig(self):
-        if sys.version_info.major >= 3:
-            fileconfig = configparser.RawConfigParser(
-                strict=False, inline_comment_prefixes=(';', '#'))
-        else:
-            fileconfig = configparser.RawConfigParser()
-        return fileconfig
+        return configparser.RawConfigParser(
+            strict=False, inline_comment_prefixes=(';', '#'))
     def build_fileconfig(self, data, filename):
         fileconfig = self._create_fileconfig()
         self.append_fileconfig(fileconfig, data, filename)

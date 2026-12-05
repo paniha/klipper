@@ -8,6 +8,11 @@ All dates in this document are approximate.
 
 ## Changes
 
+20261205: Python 2 is no longer supported; Klipper requires Python 3.
+The install scripts now create a Python 3 virtual environment and
+replace an existing Python 2 one (`~/klippy-env`). Installs that
+manage their own environment must recreate it with Python 3.
+
 20261018: An error in the `PID_CALIBRATE` calculations has been
 corrected. Previously, the code would recommend PID values that were
 twice their desired values (relative to the standard "Astrom-Hagglund

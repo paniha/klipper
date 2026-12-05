@@ -1057,10 +1057,7 @@ class MenuManager:
     def aslatin(cls, s):
         if isinstance(s, str):
             return s
-        elif isinstance(s, unicode):
-            return unicode(s).encode('latin-1', 'ignore')
-        else:
-            return str(s)
+        return str(s)
 
     @classmethod
     def asflat(cls, s):

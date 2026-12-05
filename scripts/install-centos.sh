@@ -9,7 +9,7 @@ SYSTEMDDIR="/etc/systemd/system"
 install_packages()
 {
     # Packages for python cffi
-    PKGLIST="python-virtualenv libffi-devel"
+    PKGLIST="python3-virtualenv python3-devel libffi-devel"
     # kconfig requirements
     PKGLIST="${PKGLIST} ncurses-devel"
     # hub-ctrl
@@ -30,8 +30,15 @@ create_virtualenv()
 {
     report_status "Updating python virtual environment..."
 
+    # Replace an old Python 2 virtualenv (Klipper requires Python 3)
+    if [ -d ${PYTHONDIR} ] && ! ${PYTHONDIR}/bin/python -c \
+            'import sys; sys.exit(sys.version_info[0] < 3)'; then
+        report_status "Removing Python 2 virtual environment..."
+        rm -rf ${PYTHONDIR}
+    fi
+
     # Create virtualenv if it doesn't already exist
-    [ ! -d ${PYTHONDIR} ] && virtualenv -p python2 ${PYTHONDIR}
+    [ ! -d ${PYTHONDIR} ] && virtualenv -p python3 ${PYTHONDIR}
 
     # Install/update dependencies
     ${PYTHONDIR}/bin/pip install -r ${SRCDIR}/scripts/klippy-requirements.txt
