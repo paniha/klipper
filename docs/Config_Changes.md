@@ -8,6 +8,12 @@ All dates in this document are approximate.
 
 ## Changes
 
+20261205: Filament width sensors no longer issue `M221`. Their flow
+compensation is applied as a separate factor, reported as
+`printer.gcode_move.flow_compensation`, and `M221` values set by the
+user or slicer are kept. `printer.gcode_move.extrude_factor` now always
+reports the `M221` value.
+
 20261205: Python 2 is no longer supported; Klipper requires Python 3.
 The install scripts now create a Python 3 virtual environment and
 replace an existing Python 2 one (`~/klippy-env`). Installs that

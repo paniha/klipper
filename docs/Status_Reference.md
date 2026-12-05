@@ -231,6 +231,9 @@ The following information is available in the `gcode_move` object
 - `extrude_factor`: The "extrude factor override" as set by an `M221`
   command. This is a floating point value such that 1.0 means no
   override and, for example, 2.0 would double requested extrusions.
+- `flow_compensation`: The flow multiplier currently applied by a
+  filament width sensor (1.0 when none is active). Extrusion uses
+  `extrude_factor` times `flow_compensation`.
 - `absolute_coordinates`: This returns True if in `G90` absolute
   coordinate mode or False if in `G91` relative mode.
 - `absolute_extrude`: Returns True if absolute extrusions are

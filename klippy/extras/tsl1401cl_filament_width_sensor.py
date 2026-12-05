@@ -3,6 +3,7 @@
 # Copyright (C) 2019  Mustafa YILDIZ <mydiz@hotmail.com>
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
+from . import filament_width_compensation
 
 ADC_REPORT_TIME = 0.500
 ADC_SAMPLE_TIME = 0.001
@@ -24,8 +25,11 @@ class FilamentWidthSensor:
         self.min_diameter = (self.nominal_filament_dia
                              - self.measurement_max_difference)
         self.is_active = True
-        # filament array [position, filamentWidth]
-        self.filament_array = []
+        self.compensation = filament_width_compensation.\
+            FilamentWidthCompensation(self.printer, self.nominal_filament_dia,
+                                      self.measurement_max_difference,
+                                      self.measurement_delay,
+                                      MEASUREMENT_INTERVAL_MM)
         self.lastFilamentWidthReading = 0
         # printer objects
         self.toolhead = self.ppins = self.mcu_adc = None
@@ -63,46 +67,20 @@ class FilamentWidthSensor:
         read_time, read_value = samples[-1]
         self.lastFilamentWidthReading = round(read_value * 5, 2)
 
-    def update_filament_array(self, last_epos):
-        # Fill array
-        if len(self.filament_array) > 0:
-            # Get last reading position in array & calculate next
-            # reading position
-            next_reading_position = (self.filament_array[-1][0]
-                                     + MEASUREMENT_INTERVAL_MM)
-            if next_reading_position <= (last_epos + self.measurement_delay):
-                self.filament_array.append([last_epos + self.measurement_delay,
-                                            self.lastFilamentWidthReading])
-        else:
-            # add first item to array
-            self.filament_array.append([self.measurement_delay + last_epos,
-                                        self.lastFilamentWidthReading])
-
     def extrude_factor_update_event(self, eventtime):
         # Update extrude factor
         pos = self.toolhead.get_position()
         last_epos = pos[3]
-        # Update filament array for lastFilamentWidthReading
-        self.update_filament_array(last_epos)
+        # Queue the latest reading
+        self.compensation.add_reading(last_epos, self.lastFilamentWidthReading)
         # Does filament exists
         if self.lastFilamentWidthReading > 0.5:
-            if len(self.filament_array) > 0:
-                # Get first position in filament array
-                pending_position = self.filament_array[0][0]
-                if pending_position <= last_epos:
-                    # Get first item in filament_array queue
-                    item = self.filament_array.pop(0)
-                    filament_width = item[1]
-                    if ((filament_width <= self.max_diameter)
-                        and (filament_width >= self.min_diameter)):
-                        percentage = round(self.nominal_filament_dia**2
-                                           / filament_width**2 * 100)
-                        self.gcode.run_script("M221 S" + str(percentage))
-                    else:
-                        self.gcode.run_script("M221 S100")
+            filament_width = self.compensation.pop_due(last_epos)
+            if filament_width is not None:
+                self.compensation.apply_diameter(filament_width)
         else:
-            self.gcode.run_script("M221 S100")
-            self.filament_array = []
+            self.compensation.reset_flow()
+            self.compensation.clear()
 
         if self.is_active:
             return eventtime + 1
@@ -119,10 +97,9 @@ class FilamentWidthSensor:
         gcmd.respond_info(response)
 
     def cmd_ClearFilamentArray(self, gcmd):
-        self.filament_array = []
+        self.compensation.clear()
         gcmd.respond_info("Filament width measurements cleared!")
-        # Set extrude multiplier to 100%
-        self.gcode.run_script_from_command("M221 S100")
+        self.compensation.reset_flow()
 
     def cmd_M405(self, gcmd):
         response = "Filament width sensor Turned On"
@@ -144,10 +121,8 @@ class FilamentWidthSensor:
             # Stop extrude factor update timer
             self.reactor.update_timer(self.extrude_factor_update_timer,
                                       self.reactor.NEVER)
-            # Clear filament array
-            self.filament_array = []
-            # Set extrude multiplier to 100%
-            self.gcode.run_script_from_command("M221 S100")
+            self.compensation.clear()
+            self.compensation.reset_flow()
         gcmd.respond_info(response)
 
 def load_config(config):

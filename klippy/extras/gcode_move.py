@@ -43,7 +43,11 @@ class GCodeMove:
         self.axis_map = {'X':0, 'Y': 1, 'Z': 2, 'E': 3}
         self.speed = 25.
         self.speed_factor = 1. / 60.
+        # extrude_factor = user_extrude_factor (M221) * flow_compensation
+        # (set by filament width sensors)
         self.extrude_factor = 1.
+        self.user_extrude_factor = 1.
+        self.flow_compensation = 1.
         # G-Code state
         self.saved_states = {}
         self.move_transform = self.move_with_transform = None
@@ -83,7 +87,8 @@ class GCodeMove:
                      self.extrude_factor, self.speed)
     def _handle_activate_extruder(self):
         self.reset_last_position()
-        self.extrude_factor = 1.
+        self.user_extrude_factor = 1.
+        self.extrude_factor = self.flow_compensation
         self.base_position[3] = self.last_position[3]
     def _handle_homing_home_axes(self, homing_state):
         self.reset_last_position()
@@ -157,7 +162,8 @@ class GCodeMove:
         return {
             'speed_factor': self._get_gcode_speed_override(),
             'speed': self._get_gcode_speed(),
-            'extrude_factor': self.extrude_factor,
+            'extrude_factor': self.user_extrude_factor,
+            'flow_compensation': self.flow_compensation,
             'absolute_coordinates': self.absolute_coord,
             'absolute_extrude': self.allow_absolute_extrude,
             'homing_origin': self.Coord(self.homing_position),
@@ -250,13 +256,21 @@ class GCodeMove:
         value = gcmd.get_float('S', 100., above=0.) / (60. * 100.)
         self.speed = self._get_gcode_speed() * value
         self.speed_factor = value
-    def cmd_M221(self, gcmd):
-        # Set extrude factor override percentage
-        new_extrude_factor = gcmd.get_float('S', 100., above=0.) / 100.
+    def _set_extrude_factor(self, new_extrude_factor):
         last_e_pos = self.last_position[3]
         e_value = (last_e_pos - self.base_position[3]) / self.extrude_factor
         self.base_position[3] = last_e_pos - e_value * new_extrude_factor
         self.extrude_factor = new_extrude_factor
+    def set_flow_compensation(self, factor):
+        if factor == self.flow_compensation:
+            return
+        self.flow_compensation = factor
+        self._set_extrude_factor(self.user_extrude_factor * factor)
+    def cmd_M221(self, gcmd):
+        # Set extrude factor override percentage
+        self.user_extrude_factor = gcmd.get_float('S', 100., above=0.) / 100.
+        self._set_extrude_factor(self.user_extrude_factor
+                                 * self.flow_compensation)
     cmd_SET_GCODE_OFFSET_help = "Set a virtual offset to g-code positions"
     def cmd_SET_GCODE_OFFSET(self, gcmd):
         move_delta = [0., 0., 0., 0.]
@@ -288,6 +302,7 @@ class GCodeMove:
             'homing_position': list(self.homing_position),
             'speed': self.speed, 'speed_factor': self.speed_factor,
             'extrude_factor': self.extrude_factor,
+            'user_extrude_factor': self.user_extrude_factor,
         }
     cmd_RESTORE_GCODE_STATE_help = "Restore a previously saved G-Code state"
     def cmd_RESTORE_GCODE_STATE(self, gcmd):
@@ -303,9 +318,14 @@ class GCodeMove:
         self.speed = state['speed']
         self.speed_factor = state['speed_factor']
         self.extrude_factor = state['extrude_factor']
+        self.user_extrude_factor = state['user_extrude_factor']
         # Restore the relative E position
         e_diff = self.last_position[3] - state['last_position'][3]
         self.base_position[3] += e_diff
+        # Re-apply the current flow compensation if it changed since the save
+        new_extrude_factor = self.user_extrude_factor * self.flow_compensation
+        if new_extrude_factor != self.extrude_factor:
+            self._set_extrude_factor(new_extrude_factor)
         # Move the toolhead back if requested
         if gcmd.get_int('MOVE', 0):
             speed = gcmd.get_float('MOVE_SPEED', self.speed, above=0.)

@@ -3,7 +3,7 @@
 # Copyright (C) 2019  Mustafa YILDIZ <mydiz@hotmail.com>
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-from . import filament_switch_sensor
+from . import filament_switch_sensor, filament_width_compensation
 
 ADC_REPORT_TIME = 0.500
 ADC_SAMPLE_TIME = 0.03
@@ -51,11 +51,13 @@ class HallFilamentWidthSensor:
         self.sensor_disable_pending = False
         self.flow_comp_disable_pending = False
         self.array_clear_pending = False
-        # filament array [position, filamentWidth]
-        self.filament_array = []
+        self.compensation = filament_width_compensation.\
+            FilamentWidthCompensation(self.printer, self.nominal_filament_dia,
+                                      self.measurement_max_difference,
+                                      self.measurement_delay,
+                                      self.MEASUREMENT_INTERVAL_MM)
         self.lastFilamentWidthReading = 0
         self.lastFilamentWidthReading2 = 0
-        self.firstExtruderUpdatePosition = 0
         self.filament_width = self.nominal_filament_dia
         # printer objects
         self.toolhead = self.ppins = self.mcu_adc = None
@@ -128,40 +130,25 @@ class HallFilamentWidthSensor:
             self.diameter = self.nominal_filament_dia
 
     def update_filament_array(self, last_epos):
-        # Fill array
-        if len(self.filament_array) > 0:
-            # Get last reading position in array & calculate next
-            # reading position
-          next_reading_position = (self.filament_array[-1][0] +
-          self.MEASUREMENT_INTERVAL_MM)
-          if next_reading_position <= (last_epos + self.measurement_delay):
-            self.filament_array.append([last_epos + self.measurement_delay,
-                                            self.diameter])
+        if self.compensation.add_reading(last_epos, self.diameter):
             if self.is_log:
-                 self.gcode.respond_info("Filament width:%.3f" %
-                                         ( self.diameter ))
-
-        else:
-            # add first item to array
-            self.filament_array.append([self.measurement_delay + last_epos,
-                                        self.diameter])
-            self.firstExtruderUpdatePosition = (self.measurement_delay
-                                                + last_epos)
+                self.gcode.respond_info("Filament width:%.3f" %
+                                        (self.diameter,))
 
     def extrude_factor_update_event(self, eventtime):
         # Handle any pending disable/clear operations
         if (self.sensor_disable_pending or
             self.flow_comp_disable_pending or
             self.array_clear_pending):
-            self.gcode.run_script("M221 S100")
+            self.compensation.reset_flow()
         if self.array_clear_pending:
             self.array_clear_pending = False
-            self.filament_array = []
+            self.compensation.clear()
         if self.flow_comp_disable_pending:
             self.flow_comp_disable_pending = False
         if self.sensor_disable_pending:
             self.sensor_disable_pending = False
-            self.filament_array = []
+            self.compensation.clear()
             self.is_active = False
             self.runout_helper.sensor_enabled = False
             self.runout_helper.note_filament_present(eventtime, True)
@@ -175,33 +162,25 @@ class HallFilamentWidthSensor:
         self.runout_helper.note_filament_present(eventtime,
             self.runout_dia_min <= self.diameter <= self.runout_dia_max)
         # Does filament exists
+        comp = self.compensation
         if self.diameter > self.runout_dia_min:
-            if len(self.filament_array) > 0:
-                # Get first position in filament array
-                pending_position = self.filament_array[0][0]
-                if pending_position <= last_epos:
-                    # Get first item in filament_array queue
-                    item = self.filament_array.pop(0)
-                    self.filament_width = item[1]
-                else:
-                    if ((self.use_current_dia_while_delay)
-                        and (self.firstExtruderUpdatePosition
-                             == pending_position)):
+            if comp.has_readings():
+                pending_position = comp.get_pending_position()
+                due_width = comp.pop_due(last_epos)
+                if due_width is not None:
+                    self.filament_width = due_width
+                elif comp.first_position == pending_position:
+                    # First reading not reached yet
+                    if self.use_current_dia_while_delay:
                         self.filament_width = self.diameter
-                    elif  self.firstExtruderUpdatePosition == pending_position:
+                    else:
                         self.filament_width = self.nominal_filament_dia
                 if self.enable_flow_compensation:
-                    if ((self.filament_width <= self.max_diameter)
-                        and (self.filament_width >= self.min_diameter)):
-                        percentage = round(self.nominal_filament_dia**2
-                                        / self.filament_width**2 * 100)
-                        self.gcode.run_script("M221 S" + str(percentage))
-                    else:
-                        self.gcode.run_script("M221 S100")
+                    comp.apply_diameter(self.filament_width)
         else:
             if self.enable_flow_compensation:
-                self.gcode.run_script("M221 S100")
-            self.filament_array = []
+                comp.reset_flow()
+            comp.clear()
 
         if self.is_active:
             return eventtime + 1
@@ -232,11 +211,11 @@ class HallFilamentWidthSensor:
 
     cmd_RESET_FILAMENT_WIDTH_SENSOR_help = "Clear all filament width readings"
     def cmd_ClearFilamentArray(self, gcmd):
-        self.filament_array = []
+        self.compensation.clear()
         if self.is_active:
             self.array_clear_pending = True
         else:
-            self.gcode.run_script_from_command("M221 S100")
+            self.compensation.reset_flow()
         gcmd.respond_info("Filament width measurements cleared!")
 
     cmd_ENABLE_FILAMENT_WIDTH_SENSOR_help = (
@@ -271,10 +250,10 @@ class HallFilamentWidthSensor:
         if self.is_active:
             self.sensor_disable_pending = True
         else:
-            self.filament_array = []
+            self.compensation.clear()
             self.runout_helper.sensor_enabled = False
             self.runout_helper.note_filament_present(self.reactor.NOW, True)
-            self.gcode.run_script_from_command("M221 S100")
+            self.compensation.reset_flow()
         gcmd.respond_info(response)
 
     cmd_QUERY_RAW_FILAMENT_WIDTH_help = (
