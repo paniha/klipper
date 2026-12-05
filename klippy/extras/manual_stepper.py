@@ -5,10 +5,15 @@
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import logging
 import stepper
+from kinematics import extruder
 from . import aux_motion
 
+# A stepper outside the main kinematics.  Its motion source is its own
+# move queue (MANUAL_STEPPER), an extra G-Code axis (GCODE_AXIS), or an
+# extruder it is synced to (SYNC_EXTRUDER_MOTION).  [extruder_stepper]
+# is a manual stepper that starts synced to an extruder.
 class ManualStepper(aux_motion.AuxAxisMotion):
-    def __init__(self, config):
+    def __init__(self, config, default_extruder=None):
         self.printer = config.get_printer()
         self.name = config.get_name()
         if config.get('endstop_pin', None) is not None:
@@ -31,6 +36,18 @@ class ManualStepper(aux_motion.AuxAxisMotion):
         self.trapq_append = self.queue.trapq_append
         self.rail.setup_itersolve('cartesian_stepper_alloc', 1., 0., 0.)
         self.rail.set_trapq(self.trapq)
+        self.manual_sk = self.steppers[0].get_stepper_kinematics()
+        # Extruder synchronization (pressure advance, rotation distance)
+        self.extruder_stepper = None
+        if len(self.steppers) == 1:
+            self.extruder_stepper = extruder.ExtruderStepper(
+                config, mcu_stepper=self.steppers[0], aux_stepper=self)
+        if default_extruder is None:
+            default_extruder = config.get('extruder', None)
+        self.start_extruder = default_extruder
+        self.sync_start = (0., 0.)
+        self.printer.register_event_handler("klippy:connect",
+                                            self._handle_connect)
         # Registered with toolhead as an axtra axis
         self.axis_gcode_id = None
         self.instant_corner_v = 0.
@@ -41,8 +58,44 @@ class ManualStepper(aux_motion.AuxAxisMotion):
         gcode.register_mux_command('MANUAL_STEPPER', "STEPPER",
                                    stepper_name, self.cmd_MANUAL_STEPPER,
                                    desc=self.cmd_MANUAL_STEPPER_help)
+    def _handle_connect(self):
+        if self.start_extruder:
+            self.extruder_stepper.sync_to_extruder(self.start_extruder)
     def get_name(self):
         return self.name
+    def get_status(self, eventtime):
+        if self.extruder_stepper is None:
+            return {}
+        return self.extruder_stepper.get_status(eventtime)
+    def find_past_position(self, print_time):
+        return self.extruder_stepper.find_past_position(print_time)
+    def synced_extruder(self):
+        if self.extruder_stepper is None:
+            return None
+        return self.extruder_stepper.motion_queue
+    # Callbacks from ExtruderStepper when changing the motion source
+    # The manual position keeps tracking the stepper while it follows an
+    # extruder: on unsync it is the position at sync plus the distance
+    # the extruder moved it.
+    def note_extruder_sync(self, extruder_position):
+        if self.axis_gcode_id is not None:
+            raise self.printer.command_error(
+                "Must unregister from gcode axis first")
+        if self.extruder_stepper.motion_queue is None:
+            self.sync_start = (self.commanded_pos, extruder_position)
+        else:
+            # Switching extruders: carry the distance moved so far
+            moved = (self.steppers[0].get_commanded_position()
+                     - self.sync_start[1])
+            self.sync_start = (self.sync_start[0] + moved, extruder_position)
+    def note_extruder_unsync(self):
+        mcu_stepper = self.steppers[0]
+        manual_pos, extruder_pos = self.sync_start
+        moved = mcu_stepper.get_commanded_position() - extruder_pos
+        # Swapping kinematics keeps the stepper's mcu position
+        mcu_stepper.set_stepper_kinematics(self.manual_sk)
+        self.rail.set_trapq(self.trapq)
+        self.do_set_position(manual_pos + moved)
     def do_enable(self, enable):
         stepper_names = [s.get_name() for s in self.steppers]
         stepper_enable = self.printer.lookup_object('stepper_enable')
@@ -61,6 +114,13 @@ class ManualStepper(aux_motion.AuxAxisMotion):
         self.sync_print_time()
     cmd_MANUAL_STEPPER_help = "Command a manually configured stepper"
     def cmd_MANUAL_STEPPER(self, gcmd):
+        synced = self.synced_extruder()
+        if synced and set(gcmd.get_command_parameters()) - {'STEPPER',
+                                                            'ENABLE'}:
+            raise gcmd.error(
+                "Stepper is synced to '%s'; run SYNC_EXTRUDER_MOTION "
+                "EXTRUDER=%s MOTION_QUEUE= first"
+                % (synced, self.name.split()[-1]))
         if gcmd.get('GCODE_AXIS', None) is not None:
             return self.command_with_gcode_axis(gcmd)
         if self.axis_gcode_id is not None:

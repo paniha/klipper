@@ -6,8 +6,11 @@
 import math, logging
 import stepper, chelper
 
+# Extruder motion for a stepper.  With 'aux_stepper' set (a
+# manual_stepper), the stepper is shared: it moves on its own until
+# synced to an extruder, and returns to its own motion when unsynced.
 class ExtruderStepper:
-    def __init__(self, config):
+    def __init__(self, config, mcu_stepper=None, aux_stepper=None):
         self.printer = config.get_printer()
         self.name = config.get_name().split()[-1]
         self.pressure_advance = self.pressure_advance_smooth_time = 0.
@@ -15,11 +18,15 @@ class ExtruderStepper:
         self.config_smooth_time = config.getfloat(
                 'pressure_advance_smooth_time', 0.040, above=0., maxval=.200)
         # Setup stepper
-        self.stepper = stepper.PrinterStepper(config)
+        if mcu_stepper is None:
+            mcu_stepper = stepper.PrinterStepper(config)
+        self.stepper = mcu_stepper
+        self.aux_stepper = aux_stepper
         ffi_main, ffi_lib = chelper.get_ffi()
         self.sk_extruder = ffi_main.gc(ffi_lib.extruder_stepper_alloc(),
                                        ffi_lib.extruder_stepper_free)
-        self.stepper.set_stepper_kinematics(self.sk_extruder)
+        if aux_stepper is None:
+            self.stepper.set_stepper_kinematics(self.sk_extruder)
         self.motion_queue = None
         # Register commands
         self.printer.register_event_handler("klippy:connect",
@@ -38,6 +45,9 @@ class ExtruderStepper:
         gcode.register_mux_command("SYNC_EXTRUDER_MOTION", "EXTRUDER",
                                    self.name, self.cmd_SYNC_EXTRUDER_MOTION,
                                    desc=self.cmd_SYNC_EXTRUDER_MOTION_help)
+        gcode.register_mux_command("SET_STEPPER_ROTATION_DISTANCE", "STEPPER",
+                                   self.name, self.cmd_SET_E_ROTATION_DISTANCE,
+                                   desc=self.cmd_SET_E_ROTATION_DISTANCE_help)
     def _handle_connect(self):
         self._set_pressure_advance(self.config_pa, self.config_smooth_time)
     def get_status(self, eventtime):
@@ -52,7 +62,11 @@ class ExtruderStepper:
         toolhead.flush_step_generation()
         motion_queuing = self.printer.lookup_object('motion_queuing')
         if not extruder_name:
-            self.stepper.set_trapq(None)
+            if self.aux_stepper is not None:
+                # Return to the stepper's own motion
+                self.aux_stepper.note_extruder_unsync()
+            else:
+                self.stepper.set_trapq(None)
             self.motion_queue = None
             motion_queuing.check_step_generation_scan_windows()
             return
@@ -60,6 +74,10 @@ class ExtruderStepper:
         if extruder is None or not isinstance(extruder, PrinterExtruder):
             raise self.printer.command_error("'%s' is not a valid extruder."
                                              % (extruder_name,))
+        if self.aux_stepper is not None:
+            self.aux_stepper.note_extruder_sync(extruder.last_position)
+            if self.stepper.get_stepper_kinematics() is not self.sk_extruder:
+                self.stepper.set_stepper_kinematics(self.sk_extruder)
         self.stepper.set_position([extruder.last_position, 0., 0.])
         self.stepper.set_trapq(extruder.get_trapq())
         self.motion_queue = extruder_name
@@ -127,8 +145,9 @@ class ExtruderStepper:
         invert_dir, orig_invert_dir = self.stepper.get_dir_inverted()
         if invert_dir != orig_invert_dir:
             rotation_dist = -rotation_dist
-        gcmd.respond_info("Extruder '%s' rotation distance set to %0.6f"
-                          % (self.name, rotation_dist))
+        kind = "Extruder" if self.aux_stepper is None else "Stepper"
+        gcmd.respond_info("%s '%s' rotation distance set to %0.6f"
+                          % (kind, self.name, rotation_dist))
     cmd_SYNC_EXTRUDER_MOTION_help = "Set extruder stepper motion queue"
     def cmd_SYNC_EXTRUDER_MOTION(self, gcmd):
         ename = gcmd.get('MOTION_QUEUE')

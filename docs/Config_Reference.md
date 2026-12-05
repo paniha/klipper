@@ -2609,7 +2609,11 @@ dual carriages for X and Y axes. For reference, see for instance a
 
 Support for additional steppers synchronized to the movement of an
 extruder (one may define any number of sections with an
-"extruder_stepper" prefix).
+"extruder_stepper" prefix). An extruder_stepper is a
+[manual_stepper](#manual_stepper) that starts synced to its extruder:
+after `SYNC_EXTRUDER_MOTION EXTRUDER=<name> MOTION_QUEUE=` it can be
+moved with `MANUAL_STEPPER`, and it accepts the manual_stepper
+`velocity` and `accel` options.
 
 See the [command reference](G-Codes.md#extruder) for more information.
 
@@ -2636,7 +2640,10 @@ the MANUAL_STEPPER g-code command. For example: "MANUAL_STEPPER
 STEPPER=my_stepper MOVE=10 SPEED=5". See
 [G-Codes](G-Codes.md#manual_stepper) file for a description of the
 MANUAL_STEPPER command. The steppers are not connected to the normal
-printer kinematics.
+printer kinematics. A manual stepper can also follow an extruder (see
+SYNC_EXTRUDER_MOTION), and accepts the extruder_stepper options
+`extruder`, `pressure_advance` and `pressure_advance_smooth_time`; with
+`extruder` set it starts synced to that extruder.
 
 ```
 [manual_stepper my_stepper]

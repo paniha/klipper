@@ -498,6 +498,19 @@ MOTION_QUEUE (as defined in an [extruder](Config_Reference.md#extruder)
 config section). If MOTION_QUEUE is an empty string then the stepper
 will be desynchronized from all extruder movement.
 
+EXTRUDER may also name a
+[manual_stepper](Config_Reference.md#manual_stepper). A manual stepper
+or extruder_stepper that is desynchronized returns to its own motion
+and can be moved with `MANUAL_STEPPER`; its manual position continues
+from where it was synced, plus the distance the extruder moved it.
+While synced, `MANUAL_STEPPER` only accepts `ENABLE`.
+
+#### SET_STEPPER_ROTATION_DISTANCE
+`SET_STEPPER_ROTATION_DISTANCE STEPPER=<name> [DISTANCE=<distance>]`:
+The same as `SET_EXTRUDER_ROTATION_DISTANCE`, for any extruder,
+extruder_stepper or manual_stepper. The current position is kept, so
+later moves use the new distance from that position.
+
 ### [fan_generic]
 
 The following command is available when a
