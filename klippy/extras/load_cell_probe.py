@@ -550,40 +550,11 @@ class LCBestFit:
         base_grams = .5 * (data[0][0] + data[-1][0])
         samples = [(d[1] - base_z, d[0] - base_grams) for d in data]
 
-        def _run_fit(sample_set):
-            """Run the binary search fit on the given sample set."""
-            min_z = best_z = sample_set[0][0]
-            max_z = sample_set[-1][0]
-            best_err = sys.float_info.max
-            best_coeffs = [[0.]]*2
-            while max_z - min_z > 0.000050:
-                mid_z = (min_z + max_z) * .5
-                if best_z < mid_z:
-                    guess_z = (best_z + max_z) * .5
-                else:
-                    guess_z = (min_z + best_z) * .5
-                guess_err, guess_coeffs = \
-                    self._calc_least_squares(sample_set, guess_z)
-                if guess_err < best_err:
-                    if guess_z > best_z:
-                        min_z = best_z
-                    else:
-                        max_z = best_z
-                    best_z = guess_z
-                    best_err = guess_err
-                    best_coeffs = guess_coeffs
-                else:
-                    if guess_z > best_z:
-                        max_z = guess_z
-                    else:
-                        min_z = guess_z
-            return best_z, best_coeffs
-
-        est_z, coeffs = _run_fit(samples)
+        est_z, coeffs = mathutil.hinge_fit_search(
+            samples, self._calc_least_squares, [[0.]] * 2)
 
         # Count number of samples below the estimated z_contact
-        n_below = len(sorted([s for s in samples if s[0] <= est_z],
-                       key=lambda s: abs(s[0] - est_z)))
+        n_below = sum(1 for s in samples if s[0] <= est_z)
         depress_slope = coeffs[1][0]
 
         return base_z + est_z, n_below, len(samples) - n_below, depress_slope

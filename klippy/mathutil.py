@@ -4,7 +4,7 @@
 # Copyright (C) 2025-2026  Dmitry Butyugin <dmbutyugin@google.com>
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import operator, math, logging, multiprocessing, traceback
+import operator, math, logging, multiprocessing, sys, traceback
 import queuelogger
 
 
@@ -218,3 +218,46 @@ def solve_linear_equations(eqs, ans, allow_underdetermined=False):
     eqst_eqs = mat_mul_transp(eqst)
     eqst_ans = mat_mat_mul(eqst, ans)
     return gaussian_solve(eqst_eqs, eqst_ans, allow_underdetermined)
+
+
+######################################################################
+# Piecewise ("hinge") curve fitting
+######################################################################
+
+# Find the break point of a piecewise model fit to (z, value) samples.
+# The samples must be sorted by z.  calc_least_squares(samples, z)
+# fits the model with its break at z and returns (error, coeffs).
+# The break point is located with a binary search that narrows around
+# the lowest error found so far, until the search range is smaller
+# than 'tolerance'.  Returns (best_z, best_coeffs); best_coeffs is
+# 'default_coeffs' if every fit failed (reported sys.float_info.max).
+def hinge_fit_search(samples, calc_least_squares, default_coeffs,
+                     tolerance=0.000050):
+    min_z = best_z = samples[0][0]
+    max_z = samples[-1][0]
+    best_err = sys.float_info.max
+    best_coeffs = default_coeffs
+    while max_z - min_z > tolerance:
+        # Select z value to check
+        mid_z = (min_z + max_z) * .5
+        if best_z < mid_z:
+            guess_z = (best_z + max_z) * .5
+        else:
+            guess_z = (min_z + best_z) * .5
+        # Calculate least squares error for given z
+        guess_err, guess_coeffs = calc_least_squares(samples, guess_z)
+        # Update search bounds
+        if guess_err < best_err:
+            if guess_z > best_z:
+                min_z = best_z
+            else:
+                max_z = best_z
+            best_z = guess_z
+            best_err = guess_err
+            best_coeffs = guess_coeffs
+        else:
+            if guess_z > best_z:
+                max_z = guess_z
+            else:
+                min_z = guess_z
+    return best_z, best_coeffs

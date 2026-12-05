@@ -665,33 +665,8 @@ class TapBestFit:
         base_freq = .5 * (data[0][0] + data[-1][0])
         samples = [(d[1][2] - base_z, d[0] - base_freq) for d in data]
         # Run least squares with various z values to reduce residual error
-        min_z = best_z = samples[0][0]
-        max_z = samples[-1][0]
-        best_err = sys.float_info.max
-        best_coeffs = [0., 0., 0., 0.]
-        while max_z - min_z > 0.000050:
-            # Select z value to check
-            mid_z = (min_z + max_z) * .5
-            if best_z < mid_z:
-                guess_z = (best_z + max_z) * .5
-            else:
-                guess_z = (min_z + best_z) * .5
-            # Calculate least squares error for given z
-            guess_err, coeffs = self._calc_least_squares(samples, guess_z)
-            # Update search bounds
-            if guess_err < best_err:
-                if guess_z > best_z:
-                    min_z = best_z
-                else:
-                    max_z = best_z
-                best_z = guess_z
-                best_err = guess_err
-                best_coeffs = coeffs
-            else:
-                if guess_z > best_z:
-                    max_z = guess_z
-                else:
-                    min_z = guess_z
+        best_z, best_coeffs = mathutil.hinge_fit_search(
+            samples, self._calc_least_squares, [[0.]] * 4)
         self._least_squares_cache.clear()
         # Return to original freq/z measurement base
         bc = [v[0] for v in best_coeffs]
