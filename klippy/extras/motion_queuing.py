@@ -267,6 +267,13 @@ class PrinterMotionQueuing:
     # "Drip" timing (for homing and probing moves)
     def drip_update_time(self, start_time, end_time, drip_completion):
         self.drip_start_times.append(start_time)
+        try:
+            self._drip_update_time(start_time, end_time, drip_completion)
+        finally:
+            # Restore background flushing (even if an error occurred)
+            self.drip_start_times.remove(start_time)
+            self.reactor.update_timer(self.flush_timer, self.reactor.NOW)
+    def _drip_update_time(self, start_time, end_time, drip_completion):
         self._await_flush_time(start_time)
         # Disable background flushing from timer
         self.reactor.update_timer(self.flush_timer, self.reactor.NEVER)
@@ -287,10 +294,7 @@ class PrinterMotionQueuing:
             flush_time = min(flush_time + DRIP_SEGMENT_TIME, end_time)
             self.note_mcu_movequeue_activity(flush_time)
             self._advance_flush_time(flush_time - SDS_CHECK_TIME, flush_time)
-        # Restore background flushing
-        self.reactor.update_timer(self.flush_timer, self.reactor.NOW)
         self._advance_flush_time(flush_time + self.kin_flush_delay)
-        self.drip_start_times.remove(start_time)
     def check_drip_timing(self):
         if not self.drip_start_times:
             return None
