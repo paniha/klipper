@@ -4,98 +4,44 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import logging
-from . import bulk_sensor
+from . import load_cell_adc
 
 #
 # Constants
 #
-UPDATE_INTERVAL = 0.10
 SAMPLE_ERROR_DESYNC = -0x80000000
 SAMPLE_ERROR_LONG_READ = 0x40000000
 
 # Implementation of HX711 and HX717
-class HX71xBase:
+class HX71xBase(load_cell_adc.LoadCellADC):
     def __init__(self, config, sensor_type,
                  sample_rate_options, default_sample_rate,
                  gain_options, default_gain):
-        self.printer = printer = config.get_printer()
-        self.name = config.get_name().split()[-1]
-        self.last_error_count = 0
-        self.consecutive_fails = 0
-        self.sensor_type = sensor_type
+        printer = config.get_printer()
+        name = config.get_name().split()[-1]
         # Chip options
         dout_pin_name = config.get('dout_pin')
         sclk_pin_name = config.get('sclk_pin')
         ppins = printer.lookup_object('pins')
         dout_ppin = ppins.lookup_pin(dout_pin_name)
         sclk_ppin = ppins.lookup_pin(sclk_pin_name)
-        self.mcu = mcu = dout_ppin['chip']
-        self.oid = mcu.create_oid()
+        mcu = dout_ppin['chip']
+        # Samples per second choices
+        sps = config.getchoice('sample_rate', sample_rate_options,
+                               default=default_sample_rate)
+        load_cell_adc.LoadCellADC.__init__(self, config, mcu, sps,
+                                           sensor_type, "hx71x")
         if sclk_ppin['chip'] is not mcu:
             raise config.error("%s config error: All pins must be "
-                               "connected to the same MCU" % (self.name,))
+                               "connected to the same MCU" % (name,))
         self.dout_pin = dout_ppin['pin']
         self.sclk_pin = sclk_ppin['pin']
-        # Samples per second choices
-        self.sps = config.getchoice('sample_rate', sample_rate_options,
-                                    default=default_sample_rate)
         # gain/channel choices
         self.gain_channel = int(config.getchoice('gain', gain_options,
                                                  default=default_gain))
-        # Clock tracking
-        chip_smooth = self.sps * UPDATE_INTERVAL * 2
-        self.ffreader = bulk_sensor.FixedFreqReader(mcu, chip_smooth, "<i")
-        # Process messages in batches
-        self.batch_bulk = bulk_sensor.BatchBulkHelper(
-            self.printer, self._process_batch, self._start_measurements,
-            self._finish_measurements, UPDATE_INTERVAL)
-        # Command Configuration
-        self.query_hx71x_cmd = None
-        mcu.add_config_cmd(
+        self._setup_mcu_commands(
             "config_hx71x oid=%d gain_channel=%d dout_pin=%s sclk_pin=%s"
             % (self.oid, self.gain_channel, self.dout_pin, self.sclk_pin))
-        mcu.add_config_cmd("query_hx71x oid=%d rest_ticks=0"
-                           % (self.oid,), on_restart=True)
-
-        mcu.register_config_callback(self._build_config)
-
-    def setup_trigger_analog(self, trigger_analog_oid):
-        self.mcu.add_config_cmd(
-            "hx71x_attach_trigger_analog oid=%d trigger_analog_oid=%d"
-            % (self.oid, trigger_analog_oid), is_init=True)
-
-    def _build_config(self):
-        cmd_queue = self.mcu.alloc_command_queue()
-        self.query_hx71x_cmd = self.mcu.lookup_command(
-            "query_hx71x oid=%c rest_ticks=%u", cq=cmd_queue)
-        self.ffreader.setup_query_command("query_hx71x_status oid=%c",
-                                          oid=self.oid, cq=cmd_queue)
-
-
-    def get_mcu(self):
-        return self.mcu
-
-    def get_samples_per_second(self):
-        return self.sps
-
-    def get_status(self, eventtime):
-        return {
-            'errors': self.last_error_count,
-            'overflows': self.ffreader.get_last_overflows(),
-            'sample_rate': self.get_samples_per_second(),
-        }
-
-    def lookup_sensor_error(self, error_code):
-        return "Unknown hx71x error %d" % (error_code,)
-
-    # returns a tuple of the minimum and maximum value of the sensor, used to
-    # detect if a data value is saturated
-    def get_range(self):
-        return -0x800000, 0x7FFFFF
-
-    # add_client interface, direct pass through to bulk_sensor API
-    def add_client(self, callback):
-        self.batch_bulk.add_client(callback)
 
     # Measurement decoding
     def _convert_samples(self, samples):
@@ -108,28 +54,6 @@ class HX71xBase:
             samples[count] = (round(ptime, 6), val, round(val * adc_factor, 9))
             count += 1
         del samples[count:]
-
-    # Start, stop, and process message batches
-    def _start_measurements(self):
-        self.consecutive_fails = 0
-        self.last_error_count = 0
-        # Start bulk reading
-        rest_ticks = self.mcu.seconds_to_clock(1. / (10. * self.sps))
-        self.query_hx71x_cmd.send([self.oid, rest_ticks])
-        logging.info("%s starting '%s' measurements",
-                     self.sensor_type, self.name)
-        # Initialize clock tracking
-        self.ffreader.note_start()
-
-    def _finish_measurements(self):
-        # don't use serial connection after shutdown
-        if self.printer.is_shutdown():
-            return
-        # Halt bulk reading
-        self.query_hx71x_cmd.send_wait_ack([self.oid, 0])
-        self.ffreader.note_end()
-        logging.info("%s finished '%s' measurements",
-                    self.sensor_type, self.name)
 
     def _process_batch(self, eventtime):
         prev_overflows = self.ffreader.get_last_overflows()

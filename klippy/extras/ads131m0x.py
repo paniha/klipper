@@ -5,7 +5,7 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import logging
-from . import bulk_sensor, bus
+from . import bus, load_cell_adc
 
 #
 # Constants
@@ -82,21 +82,17 @@ GC_DLY_TO_REG = {
     65536: 0x0f,
 }
 
-UPDATE_INTERVAL = 0.100
 MINIMUM_CLOCK_FREQ = 300000
 MAXIMUM_CLOCK_FREQ = 8400000
 NOMINAL_CLOCK_FREQ = 8192000
 MAX_SAMPLE_RATE_DEVIATION = 0.5
 
-class ADS131M0X:
+class ADS131M0X(load_cell_adc.LoadCellADC):
     def __init__(self, config, sensor_type, num_channels):
-        self.printer = printer = config.get_printer()
+        printer = config.get_printer()
         self.name = config.get_name().split()[-1]
-        self.last_error_count = 0
-        self.consecutive_fails = 0
         self.sensor_type = sensor_type
         self.sensor_id = 0x20 | num_channels
-        self._sensor_errors = {}
 
         # Channel selection
         self.num_channels = num_channels
@@ -155,8 +151,9 @@ class ADS131M0X:
         # SPI Setup
         self.spi = bus.MCU_SPI_from_config(config, mode=1,
                                            default_speed=4000000)
-        self.mcu = mcu = self.spi.get_mcu()
-        self.oid = mcu.create_oid()
+        mcu = self.spi.get_mcu()
+        load_cell_adc.LoadCellADC.__init__(self, config, mcu, self.sps,
+                                           sensor_type, "ads131m0x")
 
         # Data Ready (DRDY) Pin
         drdy_pin = config.get('data_ready_pin')
@@ -169,61 +166,14 @@ class ADS131M0X:
                                " data_ready_pin must be on the same MCU"
                                % (self.sensor_type,))
 
-        # Clock tracking
-        chip_smooth = self.sps * UPDATE_INTERVAL * 2
-        self.ffreader = bulk_sensor.FixedFreqReader(mcu, chip_smooth, "<i")
-
-        # Process messages in batches
-        self.batch_bulk = bulk_sensor.BatchBulkHelper(
-            self.printer, self._process_batch, self._start_measurements,
-            self._finish_measurements, UPDATE_INTERVAL)
-
-        # Command Configuration
-        mcu.add_config_cmd(
+        self._setup_mcu_commands(
             "config_ads131m0x oid=%d spi_oid=%d channel=%d num_channels=%d "
             "data_ready_pin=%s"
             % (self.oid, self.spi.get_oid(), self.channel, self.num_channels,
                self.data_ready_pin))
-        mcu.add_config_cmd("query_ads131m0x oid=%d rest_ticks=0"
-                           % (self.oid,), on_restart=True)
-        mcu.register_config_callback(self._build_config)
-        self.query_ads131m0x_cmd = None
 
-    def setup_trigger_analog(self, trigger_analog_oid):
-        self.mcu.add_config_cmd(
-            "ads131m0x_attach_trigger_analog oid=%d trigger_analog_oid=%d"
-            % (self.oid, trigger_analog_oid), is_init=True)
-
-    def _build_config(self):
-        cmdqueue = self.spi.get_command_queue()
-        self.query_ads131m0x_cmd = self.mcu.lookup_command(
-            "query_ads131m0x oid=%c rest_ticks=%u", cq=cmdqueue)
-        self.ffreader.setup_query_command("query_ads131m0x_status oid=%c",
-                                          oid=self.oid, cq=cmdqueue)
-        errors = self.mcu.get_enumerations().get("ads131m0x_error:", {})
-        self._sensor_errors = {v: k for k, v in errors.items()}
-
-    def get_mcu(self):
-        return self.mcu
-
-    def get_samples_per_second(self):
-        return self.sps
-
-    def get_status(self, eventtime):
-        return {
-            'errors': self.last_error_count,
-            'overflows': self.ffreader.get_last_overflows(),
-            'sample_rate': self.get_samples_per_second(),
-        }
-
-    def lookup_sensor_error(self, error_code):
-        return self._sensor_errors.get(error_code,
-                                       "Unknown %s error" % (self.sensor_type,))
-
-    # Returns a tuple of the minimum and maximum value of the sensor,
-    # used to detect if a data value is saturated
-    def get_range(self):
-        return -0x800000, 0x7FFFFF
+    def _get_command_queue(self):
+        return self.spi.get_command_queue()
 
     def _calc_sample_rate(self, osr):
         if self.enable_global_chop:
@@ -231,57 +181,11 @@ class ADS131M0X:
         else:
             return self.clock_freq / (2. * osr)
 
-    # add_client interface, direct pass through to bulk_sensor API
-    def add_client(self, callback):
-        self.batch_bulk.add_client(callback)
-
-    # Measurement decoding
-    def _convert_samples(self, samples):
-        adc_factor = 1. / (1 << 23)
-        count = 0
-        for ptime, val in samples:
-            top_byte = (val >> 24) & 0xFF
-            if top_byte != 0x00 and top_byte != 0xFF:
-                self.last_error_count += 1
-                logging.error("'%s' sample error: %s"
-                              % (self.name,
-                                 self.lookup_sensor_error(top_byte)))
-                continue
-            samples[count] = (round(ptime, 6), val, round(val * adc_factor, 9))
-            count += 1
-        del samples[count:]
-
-    # Start, stop, and process message batches
-    def _start_measurements(self):
-        self.last_error_count = 0
-        self.consecutive_fails = 0
+    def _start_chip(self):
         # Be sure to halt bulk reading before resetting
-        self.query_ads131m0x_cmd.send_wait_ack([self.oid, 0])
+        self.query_cmd.send_wait_ack([self.oid, 0])
         self.reset_chip()
         self.setup_chip()
-        # Start bulk reading
-        rest_ticks = self.mcu.seconds_to_clock(1. / (10. * self.sps))
-        self.query_ads131m0x_cmd.send([self.oid, rest_ticks])
-        logging.info("%s starting '%s' measurements",
-                     self.sensor_type, self.name)
-        # Initialize clock tracking
-        self.ffreader.note_start()
-
-    def _finish_measurements(self):
-        # Don't use serial connection after shutdown
-        if self.printer.is_shutdown():
-            return
-        # Halt bulk reading
-        self.query_ads131m0x_cmd.send_wait_ack([self.oid, 0])
-        self.ffreader.note_end()
-        logging.info("%s finished '%s' measurements",
-                     self.sensor_type, self.name)
-
-    def _process_batch(self, eventtime):
-        samples = self.ffreader.pull_samples()
-        self._convert_samples(samples)
-        return {'data': samples, 'errors': self.last_error_count,
-                'overflows': self.ffreader.get_last_overflows()}
 
     def _convert_to_spi_frame(self, vals_16):
         result = []
