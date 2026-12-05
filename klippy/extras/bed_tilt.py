@@ -20,7 +20,7 @@ class BedTilt:
         self.toolhead = None
         # Register move transform with g-code class
         gcode_move = self.printer.load_object(config, 'gcode_move')
-        gcode_move.set_move_transform(self)
+        gcode_move.add_move_transform('bed_level', self)
     def handle_connect(self):
         self.toolhead = self.printer.lookup_object('toolhead')
     def get_position(self):

@@ -65,7 +65,7 @@ class ZThermalAdjuster:
         gcode_move = self.printer.lookup_object('gcode_move')
 
         # Register move transformation
-        self.next_transform = gcode_move.set_move_transform(self, force=True)
+        gcode_move.add_move_transform('z_thermal_adjust', self)
 
         # Pull Z step distance for minimum adjustment increment
         kin = self.printer.lookup_object('toolhead').get_kinematics()

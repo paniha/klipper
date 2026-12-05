@@ -5,6 +5,16 @@
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import logging
 
+# Order of the built-in move transforms (see add_move_transform)
+LEGACY_TRANSFORM_PRIORITY = 0
+TRANSFORM_PRIORITIES = {
+    'tuning_tower': 10,
+    'exclude_object': 20,
+    'skew_correction': 30,
+    'z_thermal_adjust': 40,
+    'bed_level': 50,      # bed_mesh or bed_tilt
+}
+
 class GCodeMove:
     def __init__(self, config):
         self.printer = printer = config.get_printer()
@@ -38,6 +48,8 @@ class GCodeMove:
         self.saved_states = {}
         self.move_transform = self.move_with_transform = None
         self.position_with_transform = (lambda: [0., 0., 0., 0.])
+        self.transform_stages = {}
+        self.transform_seq = 0
         # Register callbacks
         printer.register_event_handler("klippy:ready", self._handle_ready)
         printer.register_event_handler("klippy:shutdown", self._handle_shutdown)
@@ -57,10 +69,7 @@ class GCodeMove:
                                        self._handle_homing_home_axes)
     def _handle_ready(self):
         self.is_printer_ready = True
-        if self.move_transform is None:
-            toolhead = self.printer.lookup_object('toolhead')
-            self.move_with_transform = toolhead.move
-            self.position_with_transform = toolhead.get_position
+        self._link_transforms()
         self.reset_last_position()
     def _handle_shutdown(self):
         self.is_printer_ready = False
@@ -80,16 +89,60 @@ class GCodeMove:
         self.reset_last_position()
         for axis in homing_state.get_axes():
             self.base_position[axis] = self.homing_position[axis]
+    # Move transforms are named stages between G-Code moves and the
+    # toolhead.  Each stage implements move() and get_position() and
+    # forwards to its 'next_transform' attribute, which is set here.
+    # Stages are ordered by priority: lowest (closest to the G-Code)
+    # first, highest (closest to the toolhead) last.
+    def add_move_transform(self, name, transform, priority=None):
+        if priority is None:
+            priority = TRANSFORM_PRIORITIES[name]
+        if name in self.transform_stages:
+            raise self.printer.config_error(
+                "G-Code move transform '%s' already specified" % (name,))
+        self.transform_seq += 1
+        self.transform_stages[name] = (priority, self.transform_seq,
+                                       transform)
+        self._link_transforms()
+    def remove_move_transform(self, name):
+        if self.transform_stages.pop(name, None) is not None:
+            self._link_transforms()
+    def _link_transforms(self):
+        stages = sorted(self.transform_stages.values(), key=lambda s: s[:2])
+        head = self.printer.lookup_object('toolhead', None)
+        for priority, seq, transform in reversed(stages):
+            transform.next_transform = head
+            head = transform
+        self.move_transform = stages[0][2] if stages else None
+        if head is not None:
+            self.move_with_transform = head.move
+            self.position_with_transform = head.get_position
+    # Legacy interface: install 'transform' as the outermost stage, or,
+    # given the transform a previous call returned, remove the stages
+    # installed after it.  Returns the previous outermost transform.
     def set_move_transform(self, transform, force=False):
-        if self.move_transform is not None and not force:
+        if self.transform_stages and not force:
             raise self.printer.config_error(
                 "G-Code move transform already specified")
         old_transform = self.move_transform
         if old_transform is None:
             old_transform = self.printer.lookup_object('toolhead', None)
-        self.move_transform = transform
-        self.move_with_transform = transform.move
-        self.position_with_transform = transform.get_position
+        stages = sorted(self.transform_stages.items(), key=lambda s: s[1][:2])
+        known = [t for n, (p, q, t) in stages]
+        toolhead = self.printer.lookup_object('toolhead', None)
+        if transform in known or (transform is toolhead and toolhead):
+            for name, (p, q, t) in stages:
+                if t is transform:
+                    break
+                if name.startswith("legacy-"):
+                    del self.transform_stages[name]
+            self._link_transforms()
+            return old_transform
+        # Newest legacy stage goes outermost (sorted by negated sequence)
+        self.transform_seq += 1
+        self.transform_stages["legacy-%d" % (self.transform_seq,)] = (
+            LEGACY_TRANSFORM_PRIORITY, -self.transform_seq, transform)
+        self._link_transforms()
         return old_transform
     def _get_gcode_position(self):
         p = [lp - bp for lp, bp in zip(self.last_position, self.base_position)]

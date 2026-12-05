@@ -5,7 +5,6 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 
-import logging
 import json
 
 class ExcludeObject:
@@ -18,6 +17,7 @@ class ExcludeObject:
         self.printer.register_event_handler("virtual_sdcard:reset_file",
                                             self._reset_file)
         self.next_transform = None
+        self.transform_active = False
         self.last_position_extruded = [0., 0., 0., 0.]
         self.last_position_excluded = [0., 0., 0., 0.]
 
@@ -36,15 +36,9 @@ class ExcludeObject:
             desc=self.cmd_EXCLUDE_OBJECT_DEFINE_help)
 
     def _register_transform(self):
-        if self.next_transform is None:
-            tuning_tower = self.printer.lookup_object('tuning_tower')
-            if tuning_tower.is_active():
-                logging.info('The ExcludeObject move transform is not being '
-                    'loaded due to Tuning tower being Active')
-                return
-
-            self.next_transform = self.gcode_move.set_move_transform(self,
-                                                                     force=True)
+        if not self.transform_active:
+            self.gcode_move.add_move_transform('exclude_object', self)
+            self.transform_active = True
             self.extrusion_offsets = {}
             self.max_position_extruded = 0
             self.max_position_excluded = 0
@@ -60,15 +54,9 @@ class ExcludeObject:
         self.toolhead = self.printer.lookup_object('toolhead')
 
     def _unregister_transform(self):
-        if self.next_transform:
-            tuning_tower = self.printer.lookup_object('tuning_tower')
-            if tuning_tower.is_active():
-                logging.error('The Exclude Object move transform was not '
-                    'unregistered because it is not at the head of the '
-                    'transform chain.')
-                return
-
-            self.gcode_move.set_move_transform(self.next_transform, force=True)
+        if self.transform_active:
+            self.gcode_move.remove_move_transform('exclude_object')
+            self.transform_active = False
             self.next_transform = None
             self.gcode_move.reset_last_position()
 
@@ -205,7 +193,7 @@ class ExcludeObject:
 
     cmd_EXCLUDE_OBJECT_END_help = "Marks the end the current object"
     def cmd_EXCLUDE_OBJECT_END(self, gcmd):
-        if self.current_object == None and self.next_transform:
+        if self.current_object == None and self.transform_active:
             gcmd.respond_info("EXCLUDE_OBJECT_END called, but no object is"
                               " currently active")
             return

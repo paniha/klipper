@@ -128,7 +128,7 @@ class BedMesh:
         )
         # Register transform
         gcode_move = self.printer.load_object(config, 'gcode_move')
-        gcode_move.set_move_transform(self)
+        gcode_move.add_move_transform('bed_level', self)
         # initialize status dict
         self.update_status()
     def handle_connect(self):

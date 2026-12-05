@@ -10,7 +10,8 @@ CANCEL_Z_DELTA=2.0
 class TuningTower:
     def __init__(self, config):
         self.printer = config.get_printer()
-        self.normal_transform = None
+        self.next_transform = None
+        self.active = False
         self.last_position = [0., 0., 0., 0.]
         self.last_z = self.start = self.factor = self.band = 0.
         self.last_command_value = None
@@ -22,7 +23,7 @@ class TuningTower:
                                     desc=self.cmd_TUNING_TOWER_help)
     cmd_TUNING_TOWER_help = "Tool to adjust a parameter at each Z height"
     def cmd_TUNING_TOWER(self, gcmd):
-        if self.normal_transform is not None:
+        if self.active:
             self.end_test()
         # Get parameters
         command = gcmd.get('COMMAND')
@@ -43,8 +44,8 @@ class TuningTower:
             self.command_fmt = "%s %s%%.9f" % (command, parameter)
         else:
             self.command_fmt = "%s %s=%%.9f" % (command, parameter)
-        nt = self.gcode_move.set_move_transform(self, force=True)
-        self.normal_transform = nt
+        self.gcode_move.add_move_transform('tuning_tower', self)
+        self.active = True
         self.last_z = -99999999.9
         self.last_command_value = None
         self.get_position()
@@ -62,7 +63,7 @@ class TuningTower:
         gcmd.respond_info(
             "Starting tuning test (" + " ".join(message_parts) + ")")
     def get_position(self):
-        pos = self.normal_transform.get_position()
+        pos = self.next_transform.get_position()
         self.last_position = list(pos)
         return pos
     def calc_value(self, z):
@@ -75,7 +76,7 @@ class TuningTower:
             z = (math.floor(z / self.band) + .5) * self.band
         return self.start + z * self.factor
     def move(self, newpos, speed):
-        normal_transform = self.normal_transform
+        next_transform = self.next_transform
         if (newpos[3] > self.last_position[3] and newpos[2] != self.last_z
             and newpos[:3] != self.last_position[:3]):
             # Extrusion move at new z height
@@ -94,13 +95,13 @@ class TuningTower:
                                                        % (newval,))
         # Forward move to actual handler
         self.last_position[:] = newpos
-        normal_transform.move(newpos, speed)
+        next_transform.move(newpos, speed)
     def end_test(self):
         self.gcode.respond_info("Ending tuning test mode")
-        self.gcode_move.set_move_transform(self.normal_transform, force=True)
-        self.normal_transform = None
+        self.gcode_move.remove_move_transform('tuning_tower')
+        self.active = False
     def is_active(self):
-        return self.normal_transform is not None
+        return self.active
 
 def load_config(config):
     return TuningTower(config)

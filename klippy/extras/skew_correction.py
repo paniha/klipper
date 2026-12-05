@@ -42,7 +42,7 @@ class PrinterSkew:
                                desc=self.cmd_SKEW_PROFILE_help)
     def _handle_connect(self):
         gcode_move = self.printer.lookup_object('gcode_move')
-        self.next_transform = gcode_move.set_move_transform(self, force=True)
+        gcode_move.add_move_transform('skew_correction', self)
     def _load_storage(self, config):
         stored_profs = config.get_prefix_sections(self.name)
         # Remove primary skew_correction section, as it is not a stored profile
