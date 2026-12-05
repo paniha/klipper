@@ -358,6 +358,24 @@ The following may also be useful:
 * If submitting the module for inclusion in the main Klipper code, be
   sure to place a copyright notice at the top of the module. See the
   existing modules for the preferred format.
+* A module that alters G-Code moves (like bed_mesh or skew_correction)
+  registers itself with
+  `gcode_move.add_move_transform(name, transform, priority)`. The
+  transform provides `move()` and `get_position()`, and its
+  `next_transform` attribute is set to the stage it passes moves to.
+  Stages run in order of priority, lowest first; see
+  `TRANSFORM_PRIORITIES` in klippy/extras/gcode_move.py for the
+  priorities of the built-in stages.
+* Some names have moved and their old names are deprecated. They still
+  work, but each use is listed as a warning in
+  `printer.configfile.warnings`, and they will be removed:
+
+  | Deprecated name | Replacement |
+  | --- | --- |
+  | `gcode_move.set_move_transform()` | `gcode_move.add_move_transform()` |
+  | `filament_switch_sensor.RunoutHelper` | `digital_input.RunoutPolicy` |
+  | `force_move.calc_move_time` | `aux_motion.calc_move_time` |
+  | `heaters.AMBIENT_TEMP`, `heaters.PID_PARAM_BASE` | `control.AMBIENT_TEMP`, `control.PID_PARAM_BASE` |
 
 ## Adding new kinematics
 

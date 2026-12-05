@@ -4,6 +4,7 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import os, logging, threading
+import configfile
 from . import control
 
 
@@ -13,11 +14,14 @@ from . import control
 
 KELVIN_TO_CELSIUS = -273.15
 MAX_HEAT_TIME = 3.0
-AMBIENT_TEMP = control.AMBIENT_TEMP
-PID_PARAM_BASE = control.PID_PARAM_BASE
 MAX_MAINTHREAD_TIME = 5.0
 QUELL_STALE_TIME = 7.0
 MIN_PWM_CHANGE_RATIO = 0.05
+
+# The control constants now live in control
+__getattr__ = configfile.deprecated_names.module_getattr(__name__, {
+    'AMBIENT_TEMP': ('control.AMBIENT_TEMP', control.AMBIENT_TEMP),
+    'PID_PARAM_BASE': ('control.PID_PARAM_BASE', control.PID_PARAM_BASE)})
 
 class Heater:
     def __init__(self, config, sensor):

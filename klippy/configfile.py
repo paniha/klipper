@@ -541,6 +541,45 @@ class ConfigValidate:
 
 
 ######################################################################
+# Deprecated Python names
+######################################################################
+
+# Old names that out-of-tree modules may still use after code moved.
+# Each use is reported as a warning in "printer.configfile.warnings"
+# (and the log), including after a RESTART, so that users learn which
+# module needs an update before the names are removed.
+class DeprecatedNames:
+    def __init__(self):
+        self.messages = []
+        self.report = None
+    def note(self, old_name, new_name):
+        msg = ("'%s' is deprecated and will be removed. Modules that use"
+               " it should use '%s' instead." % (old_name, new_name))
+        if msg not in self.messages:
+            self.messages.append(msg)
+        if self.report is not None:
+            self.report(msg)
+    def set_reporter(self, report):
+        self.report = report
+        for msg in self.messages:
+            report(msg)
+    # Return a module __getattr__() that serves the given old names,
+    # passed as {old_name: (new_name, value)}
+    def module_getattr(self, module_name, names):
+        short_name = module_name.split('.')[-1]
+        def getattr_hook(name):
+            if name not in names:
+                raise AttributeError("module '%s' has no attribute '%s'"
+                                     % (module_name, name))
+            new_name, value = names[name]
+            self.note("%s.%s" % (short_name, name), new_name)
+            return value
+        return getattr_hook
+
+deprecated_names = DeprecatedNames()
+
+
+######################################################################
 # Main printer config tracking
 ######################################################################
 
@@ -552,6 +591,7 @@ class PrinterConfig:
         self.deprecated = {}
         self.status_raw_config = {}
         self.status_warnings = []
+        deprecated_names.set_reporter(self.runtime_warning)
     def get_printer(self):
         return self.printer
     def read_config(self, filename):

@@ -4,7 +4,7 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import math, logging
-import chelper
+import chelper, configfile
 from . import aux_motion
 
 BUZZ_DISTANCE = 1.
@@ -12,9 +12,10 @@ BUZZ_VELOCITY = BUZZ_DISTANCE / .250
 BUZZ_RADIANS_DISTANCE = math.radians(1.)
 BUZZ_RADIANS_VELOCITY = BUZZ_RADIANS_DISTANCE / .250
 
-# Calculate a move's accel_t, cruise_t, and cruise_v
-# Compatibility alias (moved to aux_motion)
-calc_move_time = aux_motion.calc_move_time
+# The move time calculation now lives in aux_motion
+__getattr__ = configfile.deprecated_names.module_getattr(__name__, {
+    'calc_move_time': ('aux_motion.calc_move_time',
+                       aux_motion.calc_move_time)})
 
 class ForceMove:
     def __init__(self, config):

@@ -4,6 +4,7 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import logging
+import configfile
 
 # Order of the built-in move transforms (see add_move_transform)
 LEGACY_TRANSFORM_PRIORITY = 0
@@ -122,10 +123,14 @@ class GCodeMove:
         if head is not None:
             self.move_with_transform = head.move
             self.position_with_transform = head.get_position
-    # Legacy interface: install 'transform' as the outermost stage, or,
-    # given the transform a previous call returned, remove the stages
-    # installed after it.  Returns the previous outermost transform.
+    # Deprecated interface: install 'transform' as the outermost stage,
+    # or, given the transform a previous call returned, remove the
+    # stages installed after it.  Returns the previous outermost
+    # transform.
     def set_move_transform(self, transform, force=False):
+        configfile.deprecated_names.note(
+            "gcode_move.set_move_transform()",
+            "gcode_move.add_move_transform(name, transform)")
         if self.transform_stages and not force:
             raise self.printer.config_error(
                 "G-Code move transform already specified")
