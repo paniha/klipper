@@ -5,7 +5,7 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import math
-from . import probe
+from . import bed_screws, probe
 
 class ScrewsTiltAdjust:
     def __init__(self, config):
@@ -14,15 +14,11 @@ class ScrewsTiltAdjust:
         self.results = {}
         self.max_diff = None
         self.max_diff_error = False
-        # Read config
-        for i in range(99):
-            prefix = "screw%d" % (i + 1,)
-            if config.get(prefix, None) is None:
-                break
-            screw_coord = config.getfloatlist(prefix, count=2)
-            screw_name = "screw at %.3f,%.3f" % screw_coord
-            screw_name = config.get(prefix + "_name", screw_name)
-            self.screws.append((screw_coord, screw_name))
+        # Read config (without screws of its own, use [bed_screws] screws)
+        self.screws, fine = bed_screws.read_screws(config)
+        if not self.screws and config.has_section('bed_screws'):
+            self.screws, fine = bed_screws.read_screws(
+                config.getsection('bed_screws'))
         if len(self.screws) < 3:
             raise config.error("screws_tilt_adjust: Must have "
                                "at least three screws")

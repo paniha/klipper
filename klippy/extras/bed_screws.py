@@ -4,26 +4,32 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 
+# Read the screwN, screwN_name and (optionally) screwN_fine_adjust
+# options shared by [bed_screws] and [screws_tilt_adjust]
+def read_screws(config, fine_adjust=False):
+    screws = []
+    fine = []
+    for i in range(99):
+        prefix = "screw%d" % (i + 1,)
+        if config.get(prefix, None) is None:
+            break
+        screw_coord = config.getfloatlist(prefix, count=2)
+        screw_name = "screw at %.3f,%.3f" % screw_coord
+        screw_name = config.get(prefix + "_name", screw_name)
+        screws.append((screw_coord, screw_name))
+        pfa = prefix + "_fine_adjust"
+        if fine_adjust and config.get(pfa, None) is not None:
+            fine_coord = config.getfloatlist(pfa, count=2)
+            fine.append((fine_coord, screw_name))
+    return screws, fine
+
 class BedScrews:
     def __init__(self, config):
         self.printer = config.get_printer()
         self.reset()
         self.number_of_screws = 0
         # Read config
-        screws = []
-        fine_adjust = []
-        for i in range(99):
-            prefix = "screw%d" % (i + 1,)
-            if config.get(prefix, None) is None:
-                break
-            screw_coord = config.getfloatlist(prefix, count=2)
-            screw_name = "screw at %.3f,%.3f" % screw_coord
-            screw_name = config.get(prefix + "_name", screw_name)
-            screws.append((screw_coord, screw_name))
-            pfa = prefix + "_fine_adjust"
-            if config.get(pfa, None) is not None:
-                fine_coord = config.getfloatlist(pfa, count=2)
-                fine_adjust.append((fine_coord, screw_name))
+        screws, fine_adjust = read_screws(config, fine_adjust=True)
         if len(screws) < 3:
             raise config.error("bed_screws: Must have at least three screws")
         self.number_of_screws = len(screws)
@@ -37,6 +43,16 @@ class BedScrews:
         self.gcode.register_command("BED_SCREWS_ADJUST",
                                     self.cmd_BED_SCREWS_ADJUST,
                                     desc=self.cmd_BED_SCREWS_ADJUST_help)
+        # Probing mode: with screw_thread set, SCREWS_TILT_CALCULATE is
+        # also available for these screws
+        if config.get('screw_thread', None) is not None:
+            if config.has_section('screws_tilt_adjust'):
+                raise config.error(
+                    "bed_screws: screw_thread can not be used together with"
+                    " a [screws_tilt_adjust] section")
+            from . import screws_tilt_adjust
+            tilt_adjust = screws_tilt_adjust.ScrewsTiltAdjust(config)
+            self.printer.add_object('screws_tilt_adjust', tilt_adjust)
     def reset(self):
         self.state = None
         self.current_screw = 0

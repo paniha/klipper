@@ -1272,6 +1272,12 @@ See the
 and [command reference](G-Codes.md#screws_tilt_adjust) for additional
 information.
 
+If this section defines no `screwN` options, the screws of the
+[bed_screws](#bed_screws) section are used. Alternatively, setting
+`screw_thread` in a [bed_screws](#bed_screws) section (without a
+screws_tilt_adjust section) enables SCREWS_TILT_CALCULATE for those
+screws, with the probing options below read from bed_screws.
+
 ```
 [screws_tilt_adjust]
 #screw1:
