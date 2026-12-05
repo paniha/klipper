@@ -303,7 +303,8 @@ class LoadCellProbeConfigHelper:
         # sent to the mcu. This would mean the ADC range only measures
         # a few grams which seems very unlikely. Treat this as an error:
         if counts_per_gram >= (1<<29):
-            raise OverflowError("counts_per_gram value is too large to filter")
+            raise self._printer.command_error(
+                "Load cell counts_per_gram value is too large to filter")
         return 1. / counts_per_gram
 
 
@@ -342,6 +343,7 @@ class LoadCellProbingMove:
         results = collector.collect_min(num_samples)
         tare_samples = check_sensor_errors(results, self._printer)
         tare_counts = np.average(np.array(tare_samples)[:, 2].astype(float))
+        self._tare_counts = float(tare_counts)
         # update sos_filter with any gcode parameter changes
         self._continuous_tare_filter_helper.update_from_command(gcmd)
         # update the load cell so it reflects the new tare value
@@ -388,7 +390,7 @@ class LoadCellProbingMove:
     def get_status(self, eventtime):
         trig_time = self._mcu_trigger_analog.get_last_trigger_time()
         return {
-            'tare_counts': self._tare_counts,
+            'endstop_tare_counts': self._tare_counts,
             'last_trigger_time': trig_time,
         }
 
@@ -644,7 +646,7 @@ class LoadCellProbeCommands:
             result = self._load_cell_probing_move.probing_test(gcmd, timeout)
             if result == 0.:
                 # notify of error, likely due to timeout
-                raise gcmd.error("Test timeout out")
+                raise gcmd.error("Test timed out")
             gcmd.respond_info("Tap Detected!")
             # give the user some time for their finger to move away
             reactor.pause(reactor.monotonic() + 0.2)
@@ -696,6 +698,7 @@ class LoadCellPrinterProbe:
         load_cell_probing_move = LoadCellProbingMove(config, self._load_cell,
             self._mcu_trigger_analog, self._param_helper,
             continuous_tare_filter_helper, config_helper)
+        self._load_cell_probing_move = load_cell_probing_move
         self._tapping_move = TappingMove(config, load_cell_probing_move,
             config_helper)
         tap_session = TapSession(config, self._tapping_move,
@@ -720,6 +723,7 @@ class LoadCellPrinterProbe:
     def get_status(self, eventtime):
         status = self._cmd_helper.get_status(eventtime)
         status.update(self._load_cell.get_status(eventtime))
+        status.update(self._load_cell_probing_move.get_status(eventtime))
         status.update(self._tapping_move.get_status(eventtime))
         return status
 
