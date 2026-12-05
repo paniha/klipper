@@ -155,27 +155,9 @@ class SmartEffectorProbe:
         self._send_command(buf)
         gcmd.respond_info('SmartEffector sensitivity was reset')
 
-class PrinterSmartEffector:
+class PrinterSmartEffector(probe.StandardProbe):
     def __init__(self, config):
-        self.printer = config.get_printer()
-        self.probe_offsets = probe.ProbeOffsetsHelper(config)
-        self.param_helper = probe.ProbeParameterHelper(config)
-        self.mcu_probe = SmartEffectorProbe(config, self.probe_offsets,
-                                            self.param_helper)
-        self.probe_session = probe.SampleAveragingHelper(
-            config, self.param_helper, self.mcu_probe.start_probe_session)
-        query_endstop = self.mcu_probe.query_endstop
-        self.cmd_helper = probe.ProbeCommandHelper(config, self, query_endstop)
-        probe.HomingViaProbeHelper(config, self.probe_offsets.get_offsets()[2],
-                                   query_endstop)
-    def get_probe_params(self, gcmd=None):
-        return self.param_helper.get_probe_params(gcmd)
-    def get_offsets(self, gcmd=None):
-        return self.probe_offsets.get_offsets(gcmd)
-    def get_status(self, eventtime):
-        return self.cmd_helper.get_status(eventtime)
-    def start_probe_session(self, gcmd):
-        return self.probe_session.start_probe_session(gcmd)
+        probe.StandardProbe.__init__(self, config, SmartEffectorProbe)
 
 def load_config(config):
     smart_effector = PrinterSmartEffector(config)

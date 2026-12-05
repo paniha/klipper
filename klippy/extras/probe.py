@@ -594,13 +594,16 @@ class ProbeEndstopWrapper:
             self.multi = 'OFF'
 
 # Main external probe interface
-class PrinterProbe:
-    def __init__(self, config):
+# The helper set of an endstop-style probe.  'mcu_probe_class' is
+# called as mcu_probe_class(config, probe_offsets, param_helper) and
+# must provide start_probe_session() and query_endstop().
+class StandardProbe:
+    def __init__(self, config, mcu_probe_class):
         self.printer = config.get_printer()
         self.probe_offsets = ProbeOffsetsHelper(config)
         self.param_helper = ProbeParameterHelper(config)
-        self.mcu_probe = ProbeEndstopWrapper(config, self.probe_offsets,
-                                             self.param_helper)
+        self.mcu_probe = mcu_probe_class(config, self.probe_offsets,
+                                         self.param_helper)
         self.probe_session = SampleAveragingHelper(
             config, self.param_helper, self.mcu_probe.start_probe_session)
         query_endstop = self.mcu_probe.query_endstop
@@ -615,6 +618,10 @@ class PrinterProbe:
         return self.cmd_helper.get_status(eventtime)
     def start_probe_session(self, gcmd):
         return self.probe_session.start_probe_session(gcmd)
+
+class PrinterProbe(StandardProbe):
+    def __init__(self, config):
+        StandardProbe.__init__(self, config, ProbeEndstopWrapper)
 
 def load_config(config):
     return PrinterProbe(config)
