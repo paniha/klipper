@@ -45,21 +45,32 @@ def parse_carriages_string(carriages_str, printer_carriages, parse_error):
 
 class KinematicStepper:
     def __init__(self, config, printer_carriages):
-        self.printer = config.get_printer()
-        self.stepper = stepper.PrinterStepper(config)
-        self.kin_coeffs, self.carriages = parse_carriages_string(
+        mcu_stepper = stepper.PrinterStepper(config)
+        kin_coeffs, carriages = parse_carriages_string(
                 config.get('carriages'), printer_carriages, config.error)
-        if not any(self.kin_coeffs):
+        if not any(kin_coeffs):
             raise config.error(
                     "'%s' must provide a valid 'carriages' configuration" %
-                    self.stepper.get_name())
+                    mcu_stepper.get_name())
+        self._setup(config.get_printer(), mcu_stepper, kin_coeffs, carriages)
+        # Add stepper to the carriages it references
+        for sc in self.carriages:
+            sc.add_stepper(self)
+    # Wrap an existing stepper with fixed coefficients (used by the
+    # cartesian-family presets, whose rails already hold their steppers)
+    @classmethod
+    def from_stepper(cls, printer, mcu_stepper, kin_coeffs, carriages):
+        ks = cls.__new__(cls)
+        ks._setup(printer, mcu_stepper, list(kin_coeffs), carriages)
+        return ks
+    def _setup(self, printer, mcu_stepper, kin_coeffs, carriages):
+        self.printer = printer
+        self.stepper = mcu_stepper
+        self.kin_coeffs, self.carriages = kin_coeffs, carriages
         self.stepper.setup_itersolve(
                 'cartesian_stepper_alloc',
                 self.kin_coeffs[0], self.kin_coeffs[1], self.kin_coeffs[2])
         self.stepper_sk = self.stepper.get_stepper_kinematics()
-        # Add stepper to the carriages it references
-        for sc in self.carriages:
-            sc.add_stepper(self)
     def get_name(self, short=False):
         name = self.stepper.get_name(short)
         if short and name.startswith('stepper '):
