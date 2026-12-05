@@ -5132,6 +5132,10 @@ more information.
 #switch_pin:
 #   The pin on which the switch is connected. This parameter must be
 #   provided.
+#analog_range:
+#analog_pullup_resistor:
+#   Read the switch from an ADC pin instead; see the gcode_button
+#   section for a description of these parameters.
 ```
 
 ### [filament_motion_sensor]

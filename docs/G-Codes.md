@@ -540,6 +540,14 @@ depend on the sensor type defined in the configuration.
 filament sensor on/off. If ENABLE is set to 0, the filament sensor
 will be disabled, if set to 1 it is enabled.
 
+#### QUERY_INPUT
+`QUERY_INPUT INPUT="<config_section_name>"`: Reports the raw state
+(`TRIGGERED` or `open`) of the input pin of a
+[gcode_button](Config_Reference.md#gcode_button),
+[filament_switch_sensor](Config_Reference.md#filament_switch_sensor)
+or [filament_motion_sensor](Config_Reference.md#filament_motion_sensor)
+section, for example `QUERY_INPUT INPUT="gcode_button my_button"`.
+
 ### [firmware_retraction]
 
 The following standard G-Code commands are available when the

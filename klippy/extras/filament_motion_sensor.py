@@ -3,8 +3,7 @@
 # Copyright (C) 2021 Joshua Wherrett <thejoshw.code@gmail.com>
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import logging
-from . import filament_switch_sensor
+from . import digital_input
 
 CHECK_RUNOUT_TIMEOUT = .250
 
@@ -12,16 +11,16 @@ class EncoderSensor:
     def __init__(self, config):
         # Read config
         self.printer = config.get_printer()
-        switch_pin = config.get('switch_pin')
         self.extruder_name = config.get('extruder')
         self.detection_length = config.getfloat(
                 'detection_length', 7., above=0.)
-        # Configure pins
-        buttons = self.printer.load_object(config, 'buttons')
-        buttons.register_buttons([switch_pin], self.encoder_event)
+        # Configure the encoder pin (every edge is a pulse, no debounce)
+        self.input = digital_input.DigitalInput(config, 'switch_pin',
+                                                debounce=False)
+        self.input.add_callback(self.encoder_event)
         # Get printer objects
         self.reactor = self.printer.get_reactor()
-        self.runout_helper = filament_switch_sensor.RunoutHelper(config)
+        self.runout_helper = digital_input.RunoutPolicy(config)
         self.get_status = self.runout_helper.get_status
         self.extruder = None
         self.estimated_print_time = None
