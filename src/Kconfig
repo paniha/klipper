@@ -184,6 +184,10 @@ config WANT_SENSOR_ANGLE
     bool
     depends on WANT_SPI
     default y
+config NEED_INVENSENSE
+    bool
+    depends on WANT_MPU9250 || WANT_ICM20948
+    default y
 config NEED_SENSOR_BULK
     bool
     depends on WANT_ADXL345 || WANT_LIS2DW || WANT_BMI160 || WANT_MPU9250 || WANT_ICM20948 \

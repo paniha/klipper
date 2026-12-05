@@ -1,5 +1,7 @@
-// Support for gathering acceleration data from mpu9250 chip
+// Support for gathering acceleration data from InvenSense mpu9250 and
+// icm20948 chips (same FIFO protocol, different register addresses)
 //
+// Copyright (C) 2024 Paul Hansel <github@paulhansel.com>
 // Copyright (C) 2023 Matthew Swabey <matthew@swabey.org>
 // Copyright (C) 2022 Harry Beyel <harry3b9@gmail.com>
 // Copyright (C) 2020-2023 Kevin O'Connor <kevin@koconnor.net>
@@ -7,6 +9,7 @@
 // This file may be distributed under the terms of the GNU GPLv3 license.
 
 #include <string.h> // memcpy
+#include "autoconf.h" // CONFIG_WANT_MPU9250
 #include "board/irq.h" // irq_disable
 #include "board/misc.h" // timer_read_time
 #include "basecmd.h" // oid_alloc
@@ -15,12 +18,17 @@
 #include "sensor_bulk.h" // sensor_bulk_report
 #include "i2ccmds.h" // i2cdev_oid_lookup
 
-// Chip registers
-#define AR_FIFO_COUNT_H 0x72
-#define AR_FIFO         0x74
-#define AR_INT_STATUS   0x3A
+// Chip registers (mpu9250 family)
+#define MPU_FIFO_COUNT_H 0x72
+#define MPU_FIFO         0x74
+#define MPU_INT_STATUS   0x3A
+#define MPU_FIFO_OVERFLOW_INT 0x10
 
-#define FIFO_OVERFLOW_INT 0x10
+// Chip registers (icm20948, bank 0)
+#define ICM_FIFO_COUNT_H 0x70
+#define ICM_FIFO         0x72
+#define ICM_INT_STATUS   0x1B // INT_STATUS_2
+#define ICM_FIFO_OVERFLOW_INT 0x0F
 
 #define BYTES_PER_FIFO_ENTRY 6
 #define BYTES_PER_BLOCK 48
@@ -31,6 +39,7 @@ struct mpu9250 {
     struct i2cdev_s *i2c;
     uint16_t fifo_max, fifo_pkts_bytes;
     uint8_t flags;
+    uint8_t reg_fifo_count_h, reg_fifo, reg_int_status, fifo_overflow_int;
     struct sensor_bulk sb;
 };
 
@@ -57,8 +66,29 @@ command_config_mpu9250(uint32_t *args)
                                    , sizeof(*mp));
     mp->timer.func = mpu9250_event;
     mp->i2c = i2cdev_oid_lookup(args[1]);
+    mp->reg_fifo_count_h = MPU_FIFO_COUNT_H;
+    mp->reg_fifo = MPU_FIFO;
+    mp->reg_int_status = MPU_INT_STATUS;
+    mp->fifo_overflow_int = MPU_FIFO_OVERFLOW_INT;
 }
+#if CONFIG_WANT_MPU9250
 DECL_COMMAND(command_config_mpu9250, "config_mpu9250 oid=%c i2c_oid=%c");
+#endif
+
+// The icm20948 shares the mpu9250 oid type and query commands
+void
+command_config_icm20948(uint32_t *args)
+{
+    command_config_mpu9250(args);
+    struct mpu9250 *mp = oid_lookup(args[0], command_config_mpu9250);
+    mp->reg_fifo_count_h = ICM_FIFO_COUNT_H;
+    mp->reg_fifo = ICM_FIFO;
+    mp->reg_int_status = ICM_INT_STATUS;
+    mp->fifo_overflow_int = ICM_FIFO_OVERFLOW_INT;
+}
+#if CONFIG_WANT_ICM20948
+DECL_COMMAND(command_config_icm20948, "config_icm20948 oid=%c i2c_oid=%c");
+#endif
 
 // Helper code to reschedule the mpu9250_event() timer
 static void
@@ -82,7 +112,7 @@ read_mpu(struct i2cdev_s *i2c, uint8_t reg_len, uint8_t *reg
 static uint16_t
 get_fifo_status(struct mpu9250 *mp)
 {
-    uint8_t reg[] = {AR_FIFO_COUNT_H};
+    uint8_t reg[] = {mp->reg_fifo_count_h};
     uint8_t msg[2];
     read_mpu(mp->i2c, sizeof(reg), reg, sizeof(msg), msg);
     uint16_t fifo_bytes = ((msg[0] & 0x1f) << 8) | msg[1];
@@ -101,7 +131,7 @@ mp9250_query(struct mpu9250 *mp, uint8_t oid)
 
     // If we have enough bytes to fill the buffer do it and send report
     if (mp->fifo_pkts_bytes >= BYTES_PER_BLOCK) {
-        uint8_t reg = AR_FIFO;
+        uint8_t reg = mp->reg_fifo;
         read_mpu(mp->i2c, sizeof(reg), &reg, BYTES_PER_BLOCK, &mp->sb.data[0]);
         mp->sb.data_count = BYTES_PER_BLOCK;
         mp->fifo_pkts_bytes -= BYTES_PER_BLOCK;
@@ -148,14 +178,14 @@ command_query_mpu9250_status(uint32_t *args)
     struct mpu9250 *mp = oid_lookup(args[0], command_config_mpu9250);
 
     // Detect if a FIFO overrun occurred
-    uint8_t int_reg[] = {AR_INT_STATUS};
+    uint8_t int_reg[] = {mp->reg_int_status};
     uint8_t int_msg;
     read_mpu(mp->i2c, sizeof(int_reg), int_reg, sizeof(int_msg), &int_msg);
-    if (int_msg & FIFO_OVERFLOW_INT)
+    if (int_msg & mp->fifo_overflow_int)
         mp->sb.possible_overflows++;
 
     // Read latest FIFO count (with precise timing)
-    uint8_t reg[] = {AR_FIFO_COUNT_H};
+    uint8_t reg[] = {mp->reg_fifo_count_h};
     uint8_t msg[2];
     uint32_t time1 = timer_read_time();
     read_mpu(mp->i2c, sizeof(reg), reg, sizeof(msg), msg);

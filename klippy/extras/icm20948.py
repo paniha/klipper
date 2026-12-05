@@ -67,7 +67,7 @@ class ICM20948:
         self.data_rate = config.getint('rate', 4500)
         if self.data_rate not in SAMPLE_RATE_DIVS:
             raise config.error("Invalid rate parameter: %d" % (self.data_rate,))
-        # Setup mcu sensor_icm20948 bulk query code
+        # Setup mcu bulk query code (shared with sensor_mpu9250.c)
         self.i2c = bus.MCU_I2C_from_config(config,
                                            default_addr=ICM20948_ADDR,
                                            default_speed=400000)
@@ -91,11 +91,11 @@ class ICM20948:
         cmdqueue = self.i2c.get_command_queue()
         self.mcu.add_config_cmd("config_icm20948 oid=%d i2c_oid=%d"
                            % (self.oid, self.i2c.get_oid()))
-        self.mcu.add_config_cmd("query_icm20948 oid=%d rest_ticks=0"
+        self.mcu.add_config_cmd("query_mpu9250 oid=%d rest_ticks=0"
                            % (self.oid,), on_restart=True)
         self.query_icm20948_cmd = self.mcu.lookup_command(
-            "query_icm20948 oid=%c rest_ticks=%u", cq=cmdqueue)
-        self.ffreader.setup_query_command("query_icm20948_status oid=%c",
+            "query_mpu9250 oid=%c rest_ticks=%u", cq=cmdqueue)
+        self.ffreader.setup_query_command("query_mpu9250_status oid=%c",
                                           oid=self.oid, cq=cmdqueue)
     def read_reg(self, reg):
         params = self.i2c.i2c_read([reg], 1)
