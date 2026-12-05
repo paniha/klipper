@@ -14,7 +14,6 @@ from . import cs1237
 from . import ads131m0x
 from . import probe, manual_probe, trigger_analog, load_cell
 
-np = None  # delay NumPy import until configuration time
 
 # MCU SOS filter scaled to "fractional grams" for consistent sensor precision
 FRAC_GRAMS_CONV = 32768.0
@@ -28,14 +27,13 @@ ASCENT_DATA_WINDOW_SECONDS = 0.3
 
 class TapAnalysis:
     def __init__(self, samples):
-        nd_samples = np.asarray(samples, dtype=np.float64)
-        self.time = nd_samples[:, 0]
-        self.force = nd_samples[:, 1]
+        self.time = [float(s[0]) for s in samples]
+        self.force = [float(s[1]) for s in samples]
 
     # convert to dictionary for JSON encoder
     def to_dict(self):
         return {
-            'time': self.time.tolist(), 'force': self.force.tolist(),
+            'time': self.time, 'force': self.force,
             'is_valid': True,
         }
 
@@ -248,7 +246,8 @@ class LoadCellProbingMove:
         # use collect_min collected samples are not wasted
         results = collector.collect_min(num_samples)
         tare_samples = check_sensor_errors(results, self._printer)
-        tare_counts = np.average(np.array(tare_samples)[:, 2].astype(float))
+        tare_counts = (math.fsum(float(s[2]) for s in tare_samples)
+                       / len(tare_samples))
         self._tare_counts = float(tare_counts)
         # update sos_filter with any gcode parameter changes
         self._continuous_tare_filter_helper.update_from_command(gcmd)
@@ -543,12 +542,6 @@ class LoadCellParameterHelper:
 
 class LoadCellPrinterProbe:
     def __init__(self, config):
-        cfg_error = config.error
-        try:
-            global np
-            import numpy as np
-        except:
-            raise cfg_error("[load_cell_probe] requires the NumPy module")
         self._printer = config.get_printer()
         # Sensor types supported by load_cell_probe
         sensors = {}
