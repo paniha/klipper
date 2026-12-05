@@ -249,12 +249,7 @@ def check_sensor_errors(results, printer):
 
 # compute Z position at a given print_time using stepper history
 def _lookup_z_pos(toolhead, pos_time):
-    kin = toolhead.get_kinematics()
-    steppers = kin.get_steppers()
-    kin_spos = {s.get_name(): s.mcu_to_commanded_position(
-                                s.get_past_mcu_position(pos_time))
-                for s in steppers}
-    return kin.calc_position(kin_spos)[2]
+    return toolhead.get_past_position(pos_time)[2]
 
 
 class LoadCellProbeConfigHelper:

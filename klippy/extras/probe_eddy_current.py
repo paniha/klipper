@@ -836,11 +836,7 @@ class EddyTap:
                          % (tmin, cycle_time * 0.75))
     def _lookup_toolhead_pos(self, pos_time):
         toolhead = self._printer.lookup_object('toolhead')
-        kin = toolhead.get_kinematics()
-        kin_spos = {s.get_name(): s.mcu_to_commanded_position(
-                                      s.get_past_mcu_position(pos_time))
-                    for s in kin.get_steppers()}
-        return kin.calc_position(kin_spos)
+        return toolhead.get_past_position(pos_time)
     def _error_detect(self, msg):
         raise self._printer.command_error("Unable to detect tap: %s" % (msg,))
     def _analyze_pullback(self, measures, start_time, end_time):
@@ -935,11 +931,7 @@ class EddyScanningProbe:
             self.end_probe_session()
     def _lookup_toolhead_pos(self, pos_time):
         toolhead = self._printer.lookup_object('toolhead')
-        kin = toolhead.get_kinematics()
-        kin_spos = {s.get_name(): s.mcu_to_commanded_position(
-                                      s.get_past_mcu_position(pos_time))
-                    for s in kin.get_steppers()}
-        return kin.calc_position(kin_spos)
+        return toolhead.get_past_position(pos_time)
     def _analyze_scan(self, measures, pos_time):
         toolhead_pos = self._lookup_toolhead_pos(pos_time)
         return probe_results_from_avg(measures, toolhead_pos,

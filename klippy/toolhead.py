@@ -380,6 +380,12 @@ class ToolHead:
     # Movement commands
     def get_position(self):
         return list(self.commanded_pos)
+    def get_past_position(self, print_time):
+        # Cartesian position at a past print_time, from stepper history
+        kin_spos = {s.get_name(): s.mcu_to_commanded_position(
+                        s.get_past_mcu_position(print_time))
+                    for s in self.kin.get_steppers()}
+        return self.kin.calc_position(kin_spos)
     def set_position(self, newpos, homing_axes=""):
         self.flush_step_generation()
         ffi_main, ffi_lib = chelper.get_ffi()
