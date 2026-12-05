@@ -65,12 +65,14 @@ sos_filter_apply(struct sos_filter *sf, int32_t *pvalue)
         sf->auto_offset = 0;
     }
 
-    // Apply offset and scale
-    int32_t offset = sf->offset, offset_val = raw_val + offset, cur_val;
-    if ((offset >= 0) != (offset_val >= raw_val))
-        // Overflow
+    // Apply offset and scale.  Sums are calculated in 64bit so that
+    // overflows can be detected without relying on signed wraparound.
+    int64_t offset_val = (int64_t)raw_val + sf->offset;
+    if (overflows_int32(offset_val))
         return -1;
-    int ret = fixed_mul(sf->scale, offset_val, sf->scale_frac_bits, &cur_val);
+    int32_t cur_val;
+    int ret = fixed_mul(sf->scale, (int32_t)offset_val, sf->scale_frac_bits,
+                        &cur_val);
     if (ret)
         return -1;
 
@@ -79,18 +81,24 @@ sos_filter_apply(struct sos_filter *sf, int32_t *pvalue)
     for (int section_idx = 0; section_idx < sf->n_sections; section_idx++) {
         struct sos_filter_section *section = &(sf->filter[section_idx]);
         // apply the section's filter coefficients to input
-        int32_t next_val, c1_cur, c2_cur, c3_next, c4_next;
-        int ret = fixed_mul(section->coeff[0], cur_val, cfb, &next_val);
-        next_val += section->state[0];
-        ret |= fixed_mul(section->coeff[1], cur_val, cfb, &c1_cur);
+        int32_t c0_cur, next_val, c1_cur, c2_cur, c3_next, c4_next;
+        int ret = fixed_mul(section->coeff[0], cur_val, cfb, &c0_cur);
+        int64_t next_val64 = (int64_t)c0_cur + section->state[0];
+        if (ret || overflows_int32(next_val64))
+            // Overflow
+            return -1;
+        next_val = next_val64;
+        ret = fixed_mul(section->coeff[1], cur_val, cfb, &c1_cur);
         ret |= fixed_mul(section->coeff[3], next_val, cfb, &c3_next);
         ret |= fixed_mul(section->coeff[2], cur_val, cfb, &c2_cur);
         ret |= fixed_mul(section->coeff[4], next_val, cfb, &c4_next);
-        if (ret)
+        int64_t state0 = (int64_t)c1_cur - c3_next + section->state[1];
+        int64_t state1 = (int64_t)c2_cur - c4_next;
+        if (ret || overflows_int32(state0) || overflows_int32(state1))
             // Overflow
             return -1;
-        section->state[0] = c1_cur - c3_next + section->state[1];
-        section->state[1] = c2_cur - c4_next;
+        section->state[0] = state0;
+        section->state[1] = state1;
         cur_val = next_val;
     }
 
