@@ -128,7 +128,7 @@ class ADS1220:
         }
 
     def lookup_sensor_error(self, error_code):
-        return "Unknown ads1220 error" % (error_code,)
+        return "Unknown ads1220 error %d" % (error_code,)
 
     # returns a tuple of the minimum and maximum value of the sensor, used to
     # detect if a data value is saturated
