@@ -4,7 +4,7 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import logging
-import pins
+import configfile, pins
 from . import manual_probe
 
 HINT_TIMEOUT = """
@@ -277,42 +277,28 @@ class DescendToEndstopHelper:
 # Helper to read multi-sample parameters from config
 class ProbeParameterHelper:
     def __init__(self, config):
-        gcode = config.get_printer().lookup_object('gcode')
-        self.dummy_gcode_cmd = gcode.create_gcode_command("", "", {})
+        CP = configfile.CommandParam
         # Configurable probing speeds
-        self.speed = config.getfloat('speed', 5.0, above=0.)
-        self.lift_speed = config.getfloat('lift_speed', self.speed, above=0.)
+        speed = CP(config, 'speed', 'float', 5.0, cmd_name='PROBE_SPEED',
+                   above=0.)
+        lift_speed = CP(config, 'lift_speed', 'float', speed.value, above=0.)
         # Multi-sample support (for improved accuracy)
-        self.sample_count = config.getint('samples', 1, minval=1)
-        self.sample_retract_dist = config.getfloat('sample_retract_dist', 2.,
-                                                   above=0.)
-        atypes = ['median', 'average']
-        self.samples_result = config.getchoice('samples_result', atypes,
-                                               'average')
-        self.samples_tolerance = config.getfloat('samples_tolerance', 0.100,
-                                                 minval=0.)
-        self.samples_retries = config.getint('samples_tolerance_retries', 0,
-                                             minval=0)
+        self.params = [
+            ('probe_speed', speed),
+            ('lift_speed', lift_speed),
+            ('samples', CP(config, 'samples', 'int', 1, minval=1)),
+            ('sample_retract_dist', CP(config, 'sample_retract_dist',
+                                       'float', 2., above=0.)),
+            ('samples_tolerance', CP(config, 'samples_tolerance', 'float',
+                                     0.100, minval=0.)),
+            ('samples_tolerance_retries', CP(config,
+                                             'samples_tolerance_retries',
+                                             'int', 0, minval=0)),
+            ('samples_result', CP(config, 'samples_result', 'choice',
+                                  'average', choices=['median', 'average'])),
+        ]
     def get_probe_params(self, gcmd=None):
-        if gcmd is None:
-            gcmd = self.dummy_gcode_cmd
-        probe_speed = gcmd.get_float("PROBE_SPEED", self.speed, above=0.)
-        lift_speed = gcmd.get_float("LIFT_SPEED", self.lift_speed, above=0.)
-        samples = gcmd.get_int("SAMPLES", self.sample_count, minval=1)
-        sample_retract_dist = gcmd.get_float("SAMPLE_RETRACT_DIST",
-                                             self.sample_retract_dist, above=0.)
-        samples_tolerance = gcmd.get_float("SAMPLES_TOLERANCE",
-                                           self.samples_tolerance, minval=0.)
-        samples_retries = gcmd.get_int("SAMPLES_TOLERANCE_RETRIES",
-                                       self.samples_retries, minval=0)
-        samples_result = gcmd.get("SAMPLES_RESULT", self.samples_result)
-        return {'probe_speed': probe_speed,
-                'lift_speed': lift_speed,
-                'samples': samples,
-                'sample_retract_dist': sample_retract_dist,
-                'samples_tolerance': samples_tolerance,
-                'samples_tolerance_retries': samples_retries,
-                'samples_result': samples_result}
+        return {name: param.get(gcmd) for name, param in self.params}
 
 # Helper to track multiple probe attempts in a single command
 class SampleAveragingHelper:

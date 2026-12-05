@@ -6,7 +6,7 @@
 import json
 import logging
 import math, sys
-import mathutil
+import configfile, mathutil
 
 from . import hx71x
 from . import ads1220
@@ -40,112 +40,23 @@ class TapAnalysis:
         }
 
 
-# Access a parameter from config or GCode command via a consistent interface
-# stores name and constraints to keep things DRY
-class ParamHelper:
-    def __init__(self, config, name, type_name, default=None, minval=None,
-            maxval=None, above=None, below=None, max_len=None):
-        self._config_section = config.get_name()
-        self._config_error = config.error
-        self.name = name
-        self._type_name = type_name
-        self.value = default
-        self.minval = minval
-        self.maxval = maxval
-        self.above = above
-        self.below = below
-        self.max_len = max_len
-        # read from config once
-        self.value = self.get(config=config)
-
-    def _get_name(self, gcmd):
-        return self.name.upper() if gcmd else self.name
-
-    def _validate_float(self, description, error, value, above, below):
-        above = above or self.above
-        if above is not None and value <= above:
-            raise error("%s must be above %s" % (description, above))
-        below = below or self.below
-        if below is not None and value >= below:
-            raise error("%s must be below %s" % (description, below))
-
-    # support for validating individual options in a list of floats
-    def _validate_float_list(self, gcmd, values, above, below):
-        if gcmd:
-            description = ("Error on '%s': %s" % (
-                gcmd.get_commandline(), self._get_name(gcmd)))
-            error = gcmd.error
-        else:
-            description = ("Option '%s' in section '%s'" % (
-                self._get_name(gcmd), self._config_section))
-            error = self._config_error
-        if self.max_len is not None and len(values) > self.max_len:
-            raise error(
-                "%s has maximum length %s" % (description, self.max_len))
-        for value in values:
-            self._validate_float(description, error, value, above, below)
-
-    def _get_int(self, config, gcmd, minval, maxval):
-        get = gcmd.get_int if gcmd else config.getint
-        return get(self._get_name(gcmd), self.value, minval or self.minval,
-            maxval or self.maxval)
-
-    def _get_float(self, config, gcmd, minval, maxval, above, below):
-        get = gcmd.get_float if gcmd else config.getfloat
-        return get(self._get_name(gcmd), self.value, minval or self.minval,
-            maxval or self.maxval, above or self.above, below or self.below)
-
-    def _get_float_list(self, config, gcmd, above, below):
-        # this code defaults to the empty list, never return None
-        default = (self.value or [])
-        if gcmd:
-            # if the parameter isn't part of the command, return the default
-            if not self._get_name(gcmd) in gcmd.get_command_parameters():
-                return default
-            # parameter exists, always prefer whatever is in the command
-            value = gcmd.get(self._get_name(gcmd), default='')
-            # Return an empty list for empty value
-            if len(value.strip()) == 0:
-                return []
-            try:
-                float_list = [float(p.strip()) for p in value.split(',')]
-            except:
-                raise gcmd.error("Error on '%s': unable to parse %s" % (
-                    gcmd.get_commandline(), value))
-        else:
-            float_list = config.getfloatlist(self._get_name(gcmd),
-                default=default)
-        if float_list:
-            self._validate_float_list(gcmd, float_list, above, below)
-        return float_list
-
-    def get(self, gcmd=None, minval=None, maxval=None, above=None, below=None,
-            config=None):
-        if config is None and gcmd is None:
-            return self.value
-        if self._type_name == 'int':
-            return self._get_int(config, gcmd, minval, maxval)
-        elif self._type_name == 'float':
-            return self._get_float(config, gcmd, minval, maxval, above, below)
-        else:
-            return self._get_float_list(config, gcmd, above, below)
-
-
+# Config options that a probe command may override
 def intParamHelper(config, name, default=None, minval=None, maxval=None):
-    return ParamHelper(config, name, 'int', default, minval=minval,
-        maxval=maxval)
+    return configfile.CommandParam(config, name, 'int', default,
+                                   minval=minval, maxval=maxval)
 
 
 def floatParamHelper(config, name, default=None, minval=None, maxval=None,
         above=None, below=None):
-    return ParamHelper(config, name, 'float', default, minval=minval,
-        maxval=maxval, above=above, below=below)
+    return configfile.CommandParam(config, name, 'float', default,
+                                   minval=minval, maxval=maxval,
+                                   above=above, below=below)
 
 
 def floatListParamHelper(config, name, default=None, above=None, below=None,
         max_len=None):
-    return ParamHelper(config, name, 'float_list', default, above=above,
-        below=below, max_len=max_len)
+    return configfile.CommandParam(config, name, 'float_list', default,
+                                   above=above, below=below, max_len=max_len)
 
 
 # container for filter parameters

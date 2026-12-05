@@ -135,6 +135,101 @@ class ConfigWrapper:
 
 
 ######################################################################
+# Options that a G-Code command may override
+######################################################################
+
+# A config option whose value a G-Code command may override with a
+# parameter of the same (upper case) name.  The command-line value is
+# checked against the same limits as the config value.  Limits given
+# to get() replace the matching limits given at creation.
+class CommandParam:
+    def __init__(self, config, option, kind='float', default=sentinel,
+                 cmd_name=None, minval=None, maxval=None, above=None,
+                 below=None, max_len=None, choices=None):
+        self.option = option
+        self.cmd_name = cmd_name or option.upper()
+        self.kind = kind
+        self.limits = {'minval': minval, 'maxval': maxval,
+                       'above': above, 'below': below}
+        self.max_len = max_len
+        self.choices = choices
+        self.config_section = config.get_name()
+        self.config_error = config.error
+        self.value = self._from_config(config, default)
+    def _merge_limits(self, minval=None, maxval=None, above=None, below=None):
+        limits = dict(self.limits)
+        for name, val in (('minval', minval), ('maxval', maxval),
+                          ('above', above), ('below', below)):
+            if val is not None:
+                limits[name] = val
+        return limits
+    def _from_config(self, config, default):
+        lim = self.limits
+        if self.kind == 'int':
+            return config.getint(self.option, default, lim['minval'],
+                                 lim['maxval'])
+        if self.kind == 'float':
+            return config.getfloat(self.option, default, **lim)
+        if self.kind == 'choice':
+            return config.getchoice(self.option, self.choices, default)
+        if self.kind == 'float_list':
+            if default is sentinel or default is None:
+                default = []
+            values = config.getfloatlist(self.option, default=default)
+            if values:
+                desc = "Option '%s' in section '%s'" % (
+                    self.option, self.config_section)
+                self._check_list(desc, self.config_error, values, lim)
+            return values
+        raise self.config_error("Unknown parameter kind '%s'" % (self.kind,))
+    def _check_list(self, desc, error, values, lim):
+        if self.max_len is not None and len(values) > self.max_len:
+            raise error("%s has maximum length %s" % (desc, self.max_len))
+        for value in values:
+            if lim['above'] is not None and value <= lim['above']:
+                raise error("%s must be above %s" % (desc, lim['above']))
+            if lim['below'] is not None and value >= lim['below']:
+                raise error("%s must be below %s" % (desc, lim['below']))
+    def get(self, gcmd=None, minval=None, maxval=None, above=None,
+            below=None):
+        if gcmd is None:
+            return self.value
+        lim = self._merge_limits(minval, maxval, above, below)
+        name = self.cmd_name
+        if self.kind == 'int':
+            return gcmd.get_int(name, self.value, lim['minval'],
+                                lim['maxval'])
+        if self.kind == 'float':
+            return gcmd.get_float(name, self.value, **lim)
+        if self.kind == 'choice':
+            if name not in gcmd.get_command_parameters():
+                return self.value
+            choices = self.choices
+            if isinstance(choices, list):
+                choices = {c: c for c in choices}
+            value = gcmd.get(name)
+            if value not in choices:
+                raise gcmd.error("Error on '%s': %s must be one of %s" % (
+                    gcmd.get_commandline(), name,
+                    ", ".join(sorted(choices))))
+            return choices[value]
+        # float_list: only parse when the parameter was given
+        if name not in gcmd.get_command_parameters():
+            return self.value
+        value = gcmd.get(name, default='')
+        if not value.strip():
+            return []
+        try:
+            values = [float(p.strip()) for p in value.split(',')]
+        except ValueError:
+            raise gcmd.error("Error on '%s': unable to parse %s" % (
+                gcmd.get_commandline(), value))
+        desc = "Error on '%s': %s" % (gcmd.get_commandline(), name)
+        self._check_list(desc, gcmd.error, values, lim)
+        return values
+
+
+######################################################################
 # Config file parsing (with include file support)
 ######################################################################
 
