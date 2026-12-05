@@ -100,6 +100,7 @@ class DigitalFilter:
     def setup_initial_state(self):
         if not self.filter_sections:
             return
+        signal = self.get_scipy_signal()
         self.initial_state = signal.sosfilt_zi(self.filter_sections)
     def _butter(self, frequency, btype, order):
         key = (btype, float(self.sample_frequency)/frequency, int(order))
