@@ -1074,7 +1074,8 @@ When 'scale' is defined, then this value should be  between 0.0 and
 The following command is available when an
 [output_pin config section](Config_Reference.md#output_pin) or
 [pwm_tool config section](Config_Reference.md#pwm_tool) is
-enabled.
+enabled. The `TEMPLATE` form is not available for pwm_tool pins,
+whose updates are queued in step with moves.
 
 #### SET_PIN
 `SET_PIN PIN=config_name VALUE=<value>`: Set the pin to the given
@@ -1303,6 +1304,10 @@ using the CYCLE_TIME parameter (specified in seconds). Note that the
 CYCLE_TIME parameter is not stored between SET_PIN commands (any
 SET_PIN command without an explicit CYCLE_TIME parameter will use the
 `cycle_time` specified in the pwm_cycle_time config section).
+
+`SET_PIN PIN=config_name TEMPLATE=<template_name> [<param_x>=<literal>]`:
+Assigns a display template as for [output_pin](#output_pin) pins; the
+pin then runs at its configured `cycle_time`.
 
 ### [quad_gantry_level]
 

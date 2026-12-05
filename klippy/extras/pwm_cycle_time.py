@@ -72,54 +72,7 @@ class MCU_pwm_cycle:
                            minclock=self._last_clock, reqclock=clock)
         self._last_clock = clock
 
-class PrinterOutputPWMCycle:
-    def __init__(self, config):
-        self.printer = config.get_printer()
-        self.last_print_time = 0.
-        # Determine start and shutdown values
-        self.scale = config.getfloat('scale', 1., above=0.)
-        self.last_value = config.getfloat(
-            'value', 0., minval=0., maxval=self.scale) / self.scale
-        self.shutdown_value = config.getfloat(
-            'shutdown_value', 0., minval=0., maxval=self.scale) / self.scale
-        # Create pwm pin object
-        ppins = self.printer.lookup_object('pins')
-        pin_params = ppins.lookup_pin(config.get('pin'), can_invert=True)
-        max_duration = pin_params['chip'].max_nominal_duration()
-        cycle_time = config.getfloat('cycle_time', 0.100, above=0.,
-                                     maxval=max_duration)
-        self.mcu_pin = MCU_pwm_cycle(pin_params, cycle_time,
-                                     self.last_value, self.shutdown_value)
-        self.last_cycle_time = self.default_cycle_time = cycle_time
-        # Register commands
-        pin_name = config.get_name().split()[1]
-        gcode = self.printer.lookup_object('gcode')
-        gcode.register_mux_command("SET_PIN", "PIN", pin_name,
-                                   self.cmd_SET_PIN,
-                                   desc=self.cmd_SET_PIN_help)
-    def get_status(self, eventtime):
-        return {'value': self.last_value}
-    def _set_pin(self, print_time, value, cycle_time):
-        if value == self.last_value and cycle_time == self.last_cycle_time:
-            return
-        min_sched_time = self.mcu_pin.get_mcu().min_schedule_time()
-        print_time = max(print_time, self.last_print_time + min_sched_time)
-        self.mcu_pin.set_pwm_cycle(print_time, value, cycle_time)
-        self.last_value = value
-        self.last_cycle_time = cycle_time
-        self.last_print_time = print_time
-    cmd_SET_PIN_help = "Set the value of an output pin"
-    def cmd_SET_PIN(self, gcmd):
-        # Read requested value
-        value = gcmd.get_float('VALUE', minval=0., maxval=self.scale)
-        value /= self.scale
-        max_duration = self.mcu_pin.get_mcu().max_nominal_duration()
-        cycle_time = gcmd.get_float('CYCLE_TIME', self.default_cycle_time,
-                                    above=0., maxval=max_duration)
-        # Obtain print_time and apply requested settings
-        toolhead = self.printer.lookup_object('toolhead')
-        toolhead.register_lookahead_callback(
-            lambda print_time: self._set_pin(print_time, value, cycle_time))
-
+# [pwm_cycle_time] is an output pin in "pwm_variable_cycle" mode
 def load_config_prefix(config):
-    return PrinterOutputPWMCycle(config)
+    from . import output_pin
+    return output_pin.PrinterOutputPin(config, 'pwm_variable_cycle')

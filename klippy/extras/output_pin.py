@@ -197,13 +197,29 @@ def lookup_template_eval(config):
 # Main output pin handling
 ######################################################################
 
+# Output modes:
+#   digital            - on/off pin                          [output_pin]
+#   pwm                - fixed cycle time PWM                [output_pin]
+#   pwm_variable_cycle - software PWM whose cycle time SET_PIN
+#                        may change                          [pwm_cycle_time]
+#   motion_synced      - PWM updates queued in step with
+#                        moves (lasers, spindles)            [pwm_tool]
 class PrinterOutputPin:
-    def __init__(self, config):
+    def __init__(self, config, mode=None):
         self.printer = config.get_printer()
         ppins = self.printer.lookup_object('pins')
-        # Determine pin type
-        self.is_pwm = config.getboolean('pwm', False)
-        if self.is_pwm:
+        if mode is None:
+            mode = 'pwm' if config.getboolean('pwm', False) else 'digital'
+        self.mode = mode
+        self.is_pwm = mode != 'digital'
+        self.scale = 1.
+        self.last_print_time = 0.
+        self.cycle_time = self.default_cycle_time = None
+        # Setup mcu pin
+        if mode == 'digital':
+            self.mcu_pin = ppins.setup_pin('digital_out', config.get('pin'))
+            self.mcu_pin.setup_max_duration(0.)
+        elif mode == 'pwm':
             self.mcu_pin = ppins.setup_pin('pwm', config.get('pin'))
             max_duration = self.mcu_pin.get_mcu().max_nominal_duration()
             cycle_time = config.getfloat('cycle_time', 0.100, above=0.,
@@ -211,21 +227,51 @@ class PrinterOutputPin:
             hardware_pwm = config.getboolean('hardware_pwm', False)
             self.mcu_pin.setup_cycle_time(cycle_time, hardware_pwm)
             self.scale = config.getfloat('scale', 1., above=0.)
-        else:
-            self.mcu_pin = ppins.setup_pin('digital_out', config.get('pin'))
-            self.scale = 1.
-        self.mcu_pin.setup_max_duration(0.)
+            self.mcu_pin.setup_max_duration(0.)
+        elif mode == 'motion_synced':
+            from . import pwm_tool
+            pin_params = ppins.lookup_pin(config.get('pin'), can_invert=True)
+            self.mcu_pin = pwm_tool.MCU_queued_pwm(config, pin_params)
+            max_duration = self.mcu_pin.get_mcu().max_nominal_duration()
+            cycle_time = config.getfloat('cycle_time', 0.100, above=0.,
+                                         maxval=max_duration)
+            hardware_pwm = config.getboolean('hardware_pwm', False)
+            self.mcu_pin.setup_cycle_time(cycle_time, hardware_pwm)
+            self.scale = config.getfloat('scale', 1., above=0.)
+            # Support mcu checking for maximum duration
+            max_mcu_duration = config.getfloat('maximum_mcu_duration', 0.,
+                                               minval=0.500,
+                                               maxval=max_duration)
+            self.mcu_pin.setup_max_duration(max_mcu_duration)
+        elif mode != 'pwm_variable_cycle':
+            raise config.error("Unknown output pin mode '%s'" % (mode,))
+        if mode == 'pwm_variable_cycle':
+            self.scale = config.getfloat('scale', 1., above=0.)
         # Determine start and shutdown values
         self.last_value = config.getfloat(
             'value', 0., minval=0., maxval=self.scale) / self.scale
         self.shutdown_value = config.getfloat(
             'shutdown_value', 0., minval=0., maxval=self.scale) / self.scale
-        self.mcu_pin.setup_start_value(self.last_value, self.shutdown_value)
-        # Create gcode request queue
-        self.gcrq = GCodeRequestQueue(config, self.mcu_pin.get_mcu(),
-                                      self._set_pin)
-        # Template handling
-        self.template_eval = lookup_template_eval(config)
+        if mode == 'pwm_variable_cycle':
+            from . import pwm_cycle_time
+            pin_params = ppins.lookup_pin(config.get('pin'), can_invert=True)
+            max_duration = pin_params['chip'].max_nominal_duration()
+            cycle_time = config.getfloat('cycle_time', 0.100, above=0.,
+                                         maxval=max_duration)
+            self.mcu_pin = pwm_cycle_time.MCU_pwm_cycle(
+                pin_params, cycle_time, self.last_value, self.shutdown_value)
+            self.cycle_time = self.default_cycle_time = cycle_time
+        else:
+            self.mcu_pin.setup_start_value(self.last_value,
+                                           self.shutdown_value)
+        # Create gcode request queue (motion synced pins are queued with
+        # the toolhead's moves instead)
+        self.gcrq = None
+        if mode != 'motion_synced':
+            self.gcrq = GCodeRequestQueue(config, self.mcu_pin.get_mcu(),
+                                          self._set_pin)
+            # Template handling
+            self.template_eval = lookup_template_eval(config)
         # Register commands
         pin_name = config.get_name().split()[1]
         gcode = self.printer.lookup_object('gcode')
@@ -234,21 +280,32 @@ class PrinterOutputPin:
                                    desc=self.cmd_SET_PIN_help)
     def get_status(self, eventtime):
         return {'value': self.last_value}
-    def _set_pin(self, print_time, value):
-        if value == self.last_value:
+    def _set_pin(self, print_time, request):
+        value, cycle_time = request
+        if value == self.last_value and cycle_time == self.cycle_time:
             return "discard", 0.
         self.last_value = value
-        if self.is_pwm:
-            self.mcu_pin.set_pwm(print_time, value)
-        else:
+        if self.mode == 'digital':
             self.mcu_pin.set_digital(print_time, value)
+        elif self.mode == 'pwm_variable_cycle':
+            self.cycle_time = cycle_time
+            self.mcu_pin.set_pwm_cycle(print_time, value, cycle_time)
+        else:
+            self.mcu_pin.set_pwm(print_time, value)
+    def _set_motion_synced_pin(self, print_time, value):
+        if value == self.last_value:
+            return
+        print_time = max(print_time, self.last_print_time)
+        self.mcu_pin.set_pwm(print_time, value)
+        self.last_value = value
+        self.last_print_time = print_time
     def _template_update(self, text):
         try:
             value = float(text)
         except ValueError as e:
             logging.exception("output_pin template render error")
             value = 0.
-        self.gcrq.send_async_request(value)
+        self.gcrq.send_async_request((value, self.default_cycle_time))
     cmd_SET_PIN_help = "Set the value of an output pin"
     def cmd_SET_PIN(self, gcmd):
         value = gcmd.get_float('VALUE', None, minval=0., maxval=self.scale)
@@ -257,14 +314,27 @@ class PrinterOutputPin:
             raise gcmd.error("SET_PIN command must specify VALUE or TEMPLATE")
         # Check for template setting
         if template is not None:
+            if self.gcrq is None:
+                raise gcmd.error("This pin does not support templates")
             self.template_eval.set_template(gcmd, self._template_update)
             return
         # Read requested value
         value /= self.scale
         if not self.is_pwm and value not in [0., 1.]:
             raise gcmd.error("Invalid pin value")
+        cycle_time = self.cycle_time
+        if self.mode == 'pwm_variable_cycle':
+            max_duration = self.mcu_pin.get_mcu().max_nominal_duration()
+            cycle_time = gcmd.get_float('CYCLE_TIME', self.default_cycle_time,
+                                        above=0., maxval=max_duration)
+        if self.mode == 'motion_synced':
+            toolhead = self.printer.lookup_object('toolhead')
+            toolhead.register_lookahead_callback(
+                lambda print_time: self._set_motion_synced_pin(print_time,
+                                                               value))
+            return
         # Queue requested value
-        self.gcrq.queue_gcode_request(value)
+        self.gcrq.queue_gcode_request((value, cycle_time))
 
 def load_config_prefix(config):
     return PrinterOutputPin(config)
