@@ -758,6 +758,7 @@ class EddyTap:
         self._current_tap_threshold = 0.
         self._setup_tap()
         self._last_tap = None
+        self.tap_status = probe.TapStatus()
     # Setup for "tap" probe request
     def _setup_tap(self):
         # Create sos filter "design"
@@ -816,6 +817,7 @@ class EddyTap:
         raise self._printer.command_error("Unable to detect tap: %s" % (msg,))
     def _analyze_pullback(self, measures, start_time, end_time):
         self._last_tap = None
+        self.tap_status.note_start()
         reactor = self._printer.get_reactor()
         self._validate_samples_time(measures, start_time, end_time)
         # Correlate measurements to toolhead position at time of measurement
@@ -852,6 +854,7 @@ class EddyTap:
             trig_idx -= 1
         trig_pos = data[trig_idx][1]
         adj_z_contact = z_contact - self._tap_z_offset
+        self.tap_status.note_result(adj_z_contact)
         return manual_probe.ProbeResult(trig_pos[0], trig_pos[1], adj_z_contact,
                                         trig_pos[0], trig_pos[1], trig_pos[2])
     def get_last_tap_info(self):
@@ -1009,8 +1012,8 @@ class PrinterEddyProbe:
         self.eddy_descend_session = probe.SampleAveragingHelper(
             config, self.param_helper, eddy_descend.start_probe_session)
         # Probing via "tap" interface
-        eddy_tap = EddyTap(config, self.sensor_helper,
-                           self.param_helper, trig_analog)
+        self.eddy_tap = eddy_tap = EddyTap(config, self.sensor_helper,
+                                           self.param_helper, trig_analog)
         EddyTapCalibration(config, self.calibration, eddy_tap)
         self.eddy_tap_session = probe.SampleAveragingHelper(
             config, self.param_helper, eddy_tap.start_probe_session,
@@ -1044,7 +1047,9 @@ class PrinterEddyProbe:
             return (0., 0., 0.)
         return self.probe_offsets.get_offsets(gcmd)
     def get_status(self, eventtime):
-        return self.cmd_helper.get_status(eventtime)
+        status = self.cmd_helper.get_status(eventtime)
+        status.update(self.eddy_tap.tap_status.get_status(eventtime))
+        return status
     def start_probe_session(self, gcmd):
         method = gcmd.get('METHOD', 'automatic').lower()
         if method in ('scan', 'rapid_scan'):

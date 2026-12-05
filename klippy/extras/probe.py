@@ -274,6 +274,21 @@ class DescendToEndstopHelper:
     def clear_trigger_positions(self):
         self.pull_trigger_positions()
 
+# Status of the last "tap" of an analog probe (eddy current or load
+# cell), reported the same way by both as 'last_tap'
+class TapStatus:
+    def __init__(self):
+        self.z = None
+        self.valid = False
+    def note_start(self):
+        self.z = None
+        self.valid = False
+    def note_result(self, z):
+        self.z = z
+        self.valid = True
+    def get_status(self, eventtime=None):
+        return {'last_tap': {'valid': self.valid, 'z': self.z}}
+
 # Helper to read multi-sample parameters from config
 class ProbeParameterHelper:
     def __init__(self, config):

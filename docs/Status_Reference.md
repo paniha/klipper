@@ -437,6 +437,11 @@ is defined):
   during the last QUERY_PROBE command. Note, if this is used in a
   macro, due to the order of template expansion, the QUERY_PROBE
   command must be run prior to the macro containing this reference.
+- `last_tap`: For probes that support "tap" probing
+  ([probe_eddy_current](Config_Reference.md#probe_eddy_current) with
+  `METHOD=tap`, and [load_cell_probe](Config_Reference.md#load_cell_probe)),
+  the result of the last tap: `last_tap.valid` is True if it succeeded
+  and `last_tap.z` is the contact height it found (None if not valid).
 - `last_probe_position`: The results of the last `PROBE` command. This
   value is encoded as a [coordinate](#accessing-coordinates). The
   probe hardware estimates that if one were to command the toolhead to

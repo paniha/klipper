@@ -309,6 +309,7 @@ class TappingMove:
         # track results of the last tap
         self._last_result = None
         self._is_last_result_valid = False
+        self.tap_status = probe.TapStatus()
         # webhooks support
         self._clients = load_cell.ApiClientHelper(config.get_printer())
         name = config.get_name()
@@ -318,6 +319,7 @@ class TappingMove:
         self._best_fit = LCBestFit(self._printer)
 
     def run_tap(self, gcmd):
+        self.tap_status.note_start()
         # do the descending move
         epos, collector = self._load_cell_probing_move.probing_move(gcmd)
         # collect samples from the tap
@@ -361,13 +363,16 @@ class TappingMove:
 
         self._is_last_result_valid = True
         self._last_result = epos[2]
+        self.tap_status.note_result(epos[2])
         return epos, self._is_last_result_valid
 
     def get_status(self, eventtime):
-        return {
+        status = {
             'last_z_result': self._last_result,
             'is_last_tap_valid': self._is_last_result_valid
         }
+        status.update(self.tap_status.get_status(eventtime))
+        return status
 
     def _analyze_ascent(self, gcmd, all_samples, ascent_start_time, toolhead,
                         raw_z):
