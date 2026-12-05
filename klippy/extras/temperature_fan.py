@@ -3,12 +3,10 @@
 # Copyright (C) 2016-2020  Kevin O'Connor <kevin@koconnor.net>
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-from . import fan
+from . import control, fan
 
 KELVIN_TO_CELSIUS = -273.15
 MAX_FAN_TIME = 5.0
-AMBIENT_TEMP = 25.
-PID_PARAM_BASE = 255.
 
 class TemperatureFan:
     def __init__(self, config):
@@ -111,75 +109,34 @@ class TemperatureFan:
         self.max_speed = speed
 
 ######################################################################
-# Bang-bang control algo
+# Control algorithms (cooling: a heating demand lowers the fan speed)
 ######################################################################
 
 class ControlBangBang:
     def __init__(self, temperature_fan, config):
         self.temperature_fan = temperature_fan
-        self.max_delta = config.getfloat('max_delta', 2.0, above=0.)
-        self.heating = False
+        self.hysteresis = control.Hysteresis(config)
     def temperature_callback(self, read_time, temp):
         current_temp, target_temp = self.temperature_fan.get_temp(read_time)
-        if (self.heating
-            and temp >= target_temp+self.max_delta):
-            self.heating = False
-        elif (not self.heating
-              and temp <= target_temp-self.max_delta):
-            self.heating = True
-        if self.heating:
+        if self.hysteresis.update(temp, target_temp):
             self.temperature_fan.set_tf_speed(read_time, 0.)
         else:
             self.temperature_fan.set_tf_speed(
                 read_time, self.temperature_fan.get_max_speed())
 
-######################################################################
-# Proportional Integral Derivative (PID) control algo
-######################################################################
-
-PID_SETTLE_DELTA = 1.
-PID_SETTLE_SLOPE = .1
-
 class ControlPID:
     def __init__(self, temperature_fan, config):
         self.temperature_fan = temperature_fan
-        self.Kp = config.getfloat('pid_Kp') / PID_PARAM_BASE
-        self.Ki = config.getfloat('pid_Ki') / PID_PARAM_BASE
-        self.Kd = config.getfloat('pid_Kd') / PID_PARAM_BASE
-        self.min_deriv_time = config.getfloat('pid_deriv_time', 2., above=0.)
-        self.temp_integ_max = 0.
-        if self.Ki:
-            self.temp_integ_max = self.temperature_fan.get_max_speed() / self.Ki
-        self.prev_temp = AMBIENT_TEMP
-        self.prev_temp_time = 0.
-        self.prev_temp_deriv = 0.
-        self.prev_temp_integ = 0.
+        min_deriv_time = config.getfloat('pid_deriv_time', 2., above=0.)
+        self.pid = control.PID(config, temperature_fan.get_max_speed(),
+                               min_deriv_time)
     def temperature_callback(self, read_time, temp):
         current_temp, target_temp = self.temperature_fan.get_temp(read_time)
-        time_diff = read_time - self.prev_temp_time
-        # Calculate change of temperature
-        temp_diff = temp - self.prev_temp
-        if time_diff >= self.min_deriv_time:
-            temp_deriv = temp_diff / time_diff
-        else:
-            temp_deriv = (self.prev_temp_deriv * (self.min_deriv_time-time_diff)
-                          + temp_diff) / self.min_deriv_time
-        # Calculate accumulated temperature "error"
-        temp_err = target_temp - temp
-        temp_integ = self.prev_temp_integ + temp_err * time_diff
-        temp_integ = max(0., min(self.temp_integ_max, temp_integ))
-        # Calculate output
-        co = self.Kp*temp_err + self.Ki*temp_integ - self.Kd*temp_deriv
-        bounded_co = max(0., min(self.temperature_fan.get_max_speed(), co))
+        max_speed = self.temperature_fan.get_max_speed()
+        demand = self.pid.update(read_time, temp, target_temp, max_speed)
         self.temperature_fan.set_tf_speed(
             read_time, max(self.temperature_fan.get_min_speed(),
-                           self.temperature_fan.get_max_speed() - bounded_co))
-        # Store state for next measurement
-        self.prev_temp = temp
-        self.prev_temp_time = read_time
-        self.prev_temp_deriv = temp_deriv
-        if co == bounded_co:
-            self.prev_temp_integ = temp_integ
+                           max_speed - demand))
 
 def load_config_prefix(config):
     return TemperatureFan(config)
