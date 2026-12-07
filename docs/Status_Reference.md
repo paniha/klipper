@@ -375,6 +375,12 @@ The following information is available in
   provide it.
 - `last_stats.<statistics_name>`: Statistics information on the
   micro-controller connection.
+- `link.retransmit_ratio`, `link.invalid_ratio`: The share of bytes
+  sent that had to be resent, and of bytes received that were invalid,
+  over the last minute. Above 0.01 (1%), Klipper adds a warning that
+  the connection is degrading.
+- `link.srtt`, `link.rto`: The smoothed round trip time and the current
+  retransmit timeout of the connection, in seconds.
 
 ## motion_report
 

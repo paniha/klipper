@@ -3,7 +3,7 @@
 # Copyright (C) 2016-2026  Kevin O'Connor <kevin@koconnor.net>
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import sys, os, zlib, logging, math, struct
+import sys, os, zlib, logging, math, struct, collections
 import serialhdl, msgproto, pins, chelper, clocksync
 
 class error(Exception):
@@ -943,6 +943,13 @@ class MCUConnectHelper:
     def get_shutdown_msg(self):
         return self._shutdown_msg
 
+# Link health: warn when over 1% of the bytes sent are retransmitted, or
+# over 1% of the bytes received are invalid, during the last minute
+LINK_WINDOW = 60.
+LINK_MIN_SPAN = 30.
+LINK_WARN_RATIO = 0.01
+LINK_MIN_BYTES = 10000
+
 # Handle statistics reporting
 class MCUStatsHelper:
     def __init__(self, config, conn_helper):
@@ -959,6 +966,8 @@ class MCUStatsHelper:
         self._mcu_tick_avg = 0.
         self._mcu_tick_stddev = 0.
         self._mcu_tick_awake = 0.
+        self._link_samples = collections.deque()
+        self._link_warned = False
         # Register handlers
         printer.register_event_handler("klippy:ready", self._ready)
         printer.register_event_handler("klippy:mcu_identify",
@@ -1009,7 +1018,46 @@ class MCUStatsHelper:
         parts = [s.split('=', 1) for s in stats.split()]
         last_stats = {k:(float(v) if '.' in v else int(v)) for k, v in parts}
         self._get_status_info['last_stats'] = last_stats
+        self._check_link(eventtime, last_stats)
         return False, '%s: %s' % (self._name, stats)
+    def _check_link(self, eventtime, last_stats):
+        if self._mcu.is_fileoutput() or 'bytes_write' not in last_stats:
+            return
+        sample = (eventtime, last_stats['bytes_write'],
+                  last_stats['bytes_retransmit'], last_stats['bytes_read'],
+                  last_stats['bytes_invalid'])
+        samples = self._link_samples
+        samples.append(sample)
+        while samples[0][0] < eventtime - LINK_WINDOW:
+            samples.popleft()
+        first = samples[0]
+        written, read = sample[1] - first[1], sample[3] - first[3]
+        retransmit = invalid = 0.
+        if written > 0:
+            retransmit = (sample[2] - first[2]) / float(written)
+        if read > 0:
+            invalid = (sample[4] - first[4]) / float(read)
+        self._get_status_info['link'] = {
+            'retransmit_ratio': round(retransmit, 5),
+            'invalid_ratio': round(invalid, 5),
+            'srtt': last_stats.get('srtt', 0.),
+            'rto': last_stats.get('rto', 0.)}
+        degrading = (eventtime - first[0] >= LINK_MIN_SPAN
+                     and ((written >= LINK_MIN_BYTES
+                           and retransmit > LINK_WARN_RATIO)
+                          or (read >= LINK_MIN_BYTES
+                              and invalid > LINK_WARN_RATIO)))
+        if degrading and not self._link_warned:
+            self._link_warned = True
+            logging.warning("MCU '%s' link degrading: %.1f%% retransmitted,"
+                            " %.1f%% invalid over %.0fs", self._name,
+                            retransmit * 100., invalid * 100.,
+                            eventtime - first[0])
+            pconfig = self._printer.lookup_object('configfile')
+            pconfig.runtime_warning(
+                "MCU '%s' communication is degrading (over 1%% of data"
+                " resent or invalid in the last minute). Check wiring,"
+                " termination and bus speed." % (self._name,))
 
 # Handle process of configuring an mcu
 class MCUConfigHelper:
