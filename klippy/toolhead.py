@@ -3,7 +3,7 @@
 # Copyright (C) 2016-2025  Kevin O'Connor <kevin@koconnor.net>
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import math, logging, importlib
+import math, logging
 import mcu, chelper, kinematics.extruder
 
 # Common suffixes: _d is distance (in mm), _v is velocity (in
@@ -241,8 +241,7 @@ class ToolHead:
         self._build_extra_axes_status()
         kin_name = config.get('kinematics')
         try:
-            mod = importlib.import_module('kinematics.' + kin_name)
-            self.kin = mod.load_kinematics(self, config)
+            self.kin = kinematics.load_kinematics(self, config, kin_name)
         except config.error as e:
             raise
         except self.printer.lookup_object('pins').error as e:

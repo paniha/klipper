@@ -374,7 +374,11 @@ Useful steps:
 2. Review the existing kinematic classes in the klippy/kinematics/
    directory. The kinematic classes are tasked with converting a move
    in cartesian coordinates to the movement on each stepper. One
-   should be able to copy one of these files as a starting point.
+   should be able to copy one of these files as a starting point. If
+   every stepper moves by a fixed linear combination of the X, Y and
+   Z positions then no new code is needed: such printers can use
+   `kinematics: generic_cartesian`, and named variants (like corexy)
+   are presets in klippy/kinematics/cartesian_presets.py.
 3. Implement the C stepper kinematic position functions for each
    stepper if they are not already available (see kin_cartesian.c and
    kin_delta.c in klippy/chelper/). The function should call
