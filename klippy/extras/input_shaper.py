@@ -8,11 +8,24 @@ import collections
 import chelper
 from . import shaper_defs
 
+SMOOTHER_MAX_DAMPING_RATIO = 0.25
+
 class InputShaperParams:
     def __init__(self, axis, config):
         self.axis = axis
         shaper_type = config.get('shaper_type', 'mzv')
         self.shaper_type = config.get('shaper_type_' + axis, shaper_type)
+        if self.is_smoother():
+            # Smooth input shapers (polynomial smoothers) use the same
+            # frequency option as discrete shapers; smoother_freq_<axis>
+            # is accepted for configs written for other Klipper forks
+            self.damping_ratio = config.getfloat(
+                    'damping_ratio_' + axis, shaper_defs.DEFAULT_DAMPING_RATIO,
+                    minval=0., maxval=SMOOTHER_MAX_DAMPING_RATIO)
+            freq = config.getfloat('smoother_freq_' + axis, 0., minval=0.)
+            self.shaper_freq = config.getfloat('shaper_freq_' + axis, freq,
+                                               minval=0.)
+            return
         sconfig = shaper_defs.get_shaper_cfg(self.shaper_type)
         if sconfig is None:
             raise config.error(
@@ -24,12 +37,26 @@ class InputShaperParams:
         self.shaper_freq = config.getfloat('shaper_freq_' + axis, 0., minval=0.)
         # Validate input shaper
         self.get_shaper(error=config.error)
+    def is_smoother(self):
+        return shaper_defs.get_smoother_cfg(self.shaper_type) is not None
     def update(self, gcmd):
         axis = self.axis.upper()
         shaper_type = gcmd.get('SHAPER_TYPE', None)
         if shaper_type is None:
             shaper_type = gcmd.get('SHAPER_TYPE_' + axis, self.shaper_type)
-        sconfig = shaper_defs.get_shaper_cfg(shaper_type.lower())
+        shaper_type = shaper_type.lower()
+        if shaper_defs.get_smoother_cfg(shaper_type) is not None:
+            damping_ratio = gcmd.get_float(
+                    'DAMPING_RATIO_' + axis, self.damping_ratio, minval=0.,
+                    maxval=SMOOTHER_MAX_DAMPING_RATIO)
+            freq = gcmd.get_float('SMOOTHER_FREQ_' + axis, self.shaper_freq,
+                                  minval=0.)
+            self.shaper_freq = gcmd.get_float('SHAPER_FREQ_' + axis, freq,
+                                              minval=0.)
+            self.damping_ratio = damping_ratio
+            self.shaper_type = shaper_type
+            return
+        sconfig = shaper_defs.get_shaper_cfg(shaper_type)
         if sconfig is None:
             raise gcmd.error('Unsupported shaper type: %s' % (shaper_type,))
         damping_ratio = gcmd.get_float('DAMPING_RATIO_' + axis,
@@ -41,10 +68,10 @@ class InputShaperParams:
         shaper_freq = gcmd.get_float('SHAPER_FREQ_' + axis,
                                      self.shaper_freq, minval=0.)
         # Validate input shaper
-        self.get_shaper(shaper_type.lower(), shaper_freq, damping_ratio,
+        self.get_shaper(shaper_type, shaper_freq, damping_ratio,
                         gcmd.error)
         self.damping_ratio = damping_ratio
-        self.shaper_type = shaper_type.lower()
+        self.shaper_type = shaper_type
         self.shaper_freq = shaper_freq
     def get_shaper(self, shaper_type=None, shaper_freq=None,
                    damping_ratio=None, error=None):
@@ -56,6 +83,15 @@ class InputShaperParams:
                                            damping_ratio or self.damping_ratio,
                                            error=error)
         return len(A), A, T
+    def get_smoother(self):
+        # Polynomial coefficients (not normalized) and smoothing time
+        if not self.shaper_freq:
+            C, t_sm = shaper_defs.get_none_smoother()
+        else:
+            C, t_sm = shaper_defs.init_smoother_by_name(
+                    self.shaper_type, self.shaper_freq, self.damping_ratio,
+                    normalize_coeffs=False)
+        return len(C), C, t_sm
     def get_status(self):
         return collections.OrderedDict([
             ('shaper_type', self.shaper_type),
@@ -66,36 +102,61 @@ class AxisInputShaper:
     def __init__(self, axis, config):
         self.axis = axis
         self.params = InputShaperParams(axis, config)
-        self.n, self.A, self.T = self.params.get_shaper()
+        self._load_params()
         self.saved = None
+    def _load_params(self):
+        if self.params.is_smoother():
+            self.n, self.A, self.T = 0, [], []
+            self.sm_n, self.sm_C, self.sm_t = self.params.get_smoother()
+        else:
+            self.n, self.A, self.T = self.params.get_shaper()
+            self.sm_n, self.sm_C, self.sm_t = 0, [], 0.
     def get_name(self):
         return 'shaper_' + self.axis
+    def get_axis(self):
+        return self.axis
     def get_shaper(self):
         return self.n, self.A, self.T
+    def get_smoother(self):
+        return self.sm_n, self.sm_C, self.sm_t
+    def get_type(self):
+        return self.params.shaper_type
+    def get_damping_ratio(self):
+        return self.params.damping_ratio
     def update(self, gcmd):
         self.params.update(gcmd)
-        self.n, self.A, self.T = self.params.get_shaper()
+        self._load_params()
     def set_shaper_kinematics(self, sk):
         ffi_main, ffi_lib = chelper.get_ffi()
+        axis = self.axis.encode()
+        if self.sm_t:
+            success = ffi_lib.input_shaper_set_smoother_params(
+                    sk, axis, self.sm_n, self.sm_C, self.sm_t) == 0
+            if success:
+                return True
+            self.disable_shaping()
         success = ffi_lib.input_shaper_set_shaper_params(
-                sk, self.axis.encode(), self.n, self.A, self.T) == 0
+                sk, axis, self.n, self.A, self.T) == 0
         if not success:
             self.disable_shaping()
             ffi_lib.input_shaper_set_shaper_params(
-                    sk, self.axis.encode(), self.n, self.A, self.T)
+                    sk, axis, self.n, self.A, self.T)
         return success
     def is_enabled(self):
-        return self.n > 0
+        return self.n > 0 or self.sm_t > 0.
     def disable_shaping(self):
-        if self.saved is None and self.n:
-            self.saved = (self.n, self.A, self.T)
+        if self.saved is None and self.is_enabled():
+            self.saved = (self.n, self.A, self.T,
+                          self.sm_n, self.sm_C, self.sm_t)
         A, T = shaper_defs.get_none_shaper()
         self.n, self.A, self.T = len(A), A, T
+        self.sm_n, self.sm_C, self.sm_t = 0, [], 0.
     def enable_shaping(self):
         if self.saved is None:
             # Input shaper was not disabled
             return
-        self.n, self.A, self.T = self.saved
+        (self.n, self.A, self.T,
+         self.sm_n, self.sm_C, self.sm_t) = self.saved
         self.saved = None
     def report(self, gcmd):
         info = ' '.join(["%s_%s:%s" % (key, self.axis, value)

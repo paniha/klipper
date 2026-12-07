@@ -57,6 +57,16 @@ class CalibrationData:
         return [self] + self.data_sets
 
 
+# Polynomial coefficients (lowest order first) and smoothing time of a
+# smooth input shaper; discrete shapers are plain (A, T) tuples
+class Smoother:
+    def __init__(self, C, t_sm):
+        self.C = C
+        self.t_sm = t_sm
+        self.moments = None
+    def __iter__(self):
+        return iter((self.C, self.t_sm))
+
 CalibrationResult = collections.namedtuple(
         'CalibrationResult',
         ('name', 'freq', 'freq_bins', 'vals', 'vibrs',
@@ -215,9 +225,40 @@ class ShaperCalibrate:
         C = W * np.cos(np.outer(omega_d, T))
         return np.sqrt(S.sum(axis=1)**2 + C.sum(axis=1)**2) * inv_D
 
+    def _estimate_smoother(self, smoother, test_damping_ratio, test_freqs):
+        # Residual vibrations of a (normalized) smooth input shaper: the
+        # continuous analogue of _estimate_shaper()
+        np = self.numpy
+
+        C, t_sm = smoother
+        hst = .5 * t_sm
+        omega = 2. * math.pi * test_freqs
+        damping = test_damping_ratio * omega
+        omega_d = omega * math.sqrt(1. - test_damping_ratio**2)
+
+        # Simpson's rule over an odd number of points, at least 8 points
+        # per period of the highest tested frequency
+        n_t = max(64, int(math.ceil(8. * t_sm * test_freqs.max()))) * 2 + 1
+        t, dt = np.linspace(0., t_sm, n_t, retstep=True)
+        w = np.polynomial.polynomial.polyval(t - hst, C)
+        w_dt = w * (dt / 3.)
+        w_dt[1:-1:2] *= 4.
+        w_dt[2:-1:2] *= 2.
+        E = w_dt * np.exp(np.outer(damping, t - t_sm))
+        phase = np.outer(omega_d, t - t_sm)
+        S = (E * np.sin(phase)).sum(axis=1)
+        C = (E * np.cos(phase)).sum(axis=1)
+        return np.sqrt(S**2 + C**2)
+
+    def _estimate_response(self, shaper, test_damping_ratio, test_freqs):
+        if isinstance(shaper, Smoother):
+            return self._estimate_smoother(shaper, test_damping_ratio,
+                                           test_freqs)
+        return self._estimate_shaper(shaper, test_damping_ratio, test_freqs)
+
     def _estimate_remaining_vibrations(self, shaper, test_damping_ratio,
                                        freq_bins, psd):
-        vals = self._estimate_shaper(shaper, test_damping_ratio, freq_bins)
+        vals = self._estimate_response(shaper, test_damping_ratio, freq_bins)
         # The input shaper can only reduce the amplitude of vibrations by
         # SHAPER_VIBRATION_REDUCTION times, so all vibrations below that
         # threshold can be igonred
@@ -247,6 +288,52 @@ class ShaperCalibrate:
         offset_180 *= inv_D
         return max(offset_90, offset_180)
 
+    def _get_smoother_moments(self, smoother):
+        # Moments of the smoother kernel w(t), integrated exactly. w(t) is a
+        # polynomial giving the weight of the input delayed by t; the delays
+        # are centered like the pulses of a discrete shaper.
+        if smoother.moments is not None:
+            return smoother.moments
+        P = self.numpy.polynomial.Polynomial
+        C, t_sm = smoother
+        hst = .5 * t_sm
+        w = P(C)
+        def integral(p, a, b):
+            ip = p.integ()
+            return ip(b) - ip(a)
+        inv_D = 1. / integral(w, -hst, hst)
+        ts = integral(w * P([0., 1.]), -hst, hst) * inv_D
+        dt = P([-ts, 1.])
+        smoother.moments = (
+                integral(w * dt, ts, hst) * inv_D,
+                integral(w * dt**2, ts, hst) * inv_D,
+                integral(w * dt**2, -hst, hst) * inv_D)
+        return smoother.moments
+
+    def _get_smoother_smoothing(self, smoother, accel=5000, scv=5.):
+        # The continuous analogue of _get_shaper_smoothing()
+        half_accel = accel * .5
+        pos_m1, pos_m2, m2 = self._get_smoother_moments(smoother)
+        offset_90 = (scv * pos_m1 + half_accel * pos_m2) * math.sqrt(2.)
+        offset_180 = half_accel * m2
+        return max(offset_90, offset_180)
+
+    def _get_smoothing(self, shaper, accel=5000, scv=5.):
+        if isinstance(shaper, Smoother):
+            return self._get_smoother_smoothing(shaper, accel, scv)
+        return self._get_shaper_smoothing(shaper, accel, scv)
+
+    def _init_shaper(self, shaper_name, freq, damping_ratio):
+        if shaper_defs.get_smoother_cfg(shaper_name) is not None:
+            return Smoother(*shaper_defs.init_smoother_by_name(
+                shaper_name, freq, damping_ratio, normalize_coeffs=True))
+        return shaper_defs.init_shaper(shaper_name, freq, damping_ratio)
+
+    def _get_min_freq(self, shaper_name):
+        cfg = (shaper_defs.get_shaper_cfg(shaper_name)
+               or shaper_defs.get_smoother_cfg(shaper_name))
+        return cfg.min_freq
+
     def fit_shaper(self, shaper_name, calibration_data, shaper_freqs,
                    damping_ratio, scv, max_smoothing, max_vibrations,
                    test_damping_ratios, max_freq):
@@ -260,7 +347,7 @@ class ShaperCalibrate:
         if isinstance(shaper_freqs, tuple):
             freq_end = shaper_freqs[1] or MAX_SHAPER_FREQ
             freq_start = min(shaper_freqs[0] or
-                             shaper_defs.get_shaper_cfg(shaper_name).min_freq,
+                             self._get_min_freq(shaper_name),
                              freq_end - 1e-7)
             freq_step = shaper_freqs[2] or .2
             test_freqs = np.arange(freq_start, freq_end, freq_step)
@@ -276,9 +363,8 @@ class ShaperCalibrate:
             min_freq = min(min_freq, data.freq_bins.min())
         for test_freq in test_freqs[::-1]:
             shaper_vibrations = 0.
-            shaper = shaper_defs.init_shaper(shaper_name, test_freq,
-                                             damping_ratio)
-            shaper_smoothing = self._get_shaper_smoothing(shaper, scv=scv)
+            shaper = self._init_shaper(shaper_name, test_freq, damping_ratio)
+            shaper_smoothing = self._get_smoothing(shaper, scv=scv)
             if max_smoothing and shaper_smoothing > max_smoothing and best_res:
                 return [best_res] + results
             max_accel = self.find_shaper_max_accel(shaper, scv)
@@ -352,7 +438,7 @@ class ShaperCalibrate:
         # Just some empirically chosen value which produces good projections
         # for max_accel without much smoothing
         TARGET_SMOOTHING = 0.12
-        max_accel = self._bisect(lambda test_accel: self._get_shaper_smoothing(
+        max_accel = self._bisect(lambda test_accel: self._get_smoothing(
             shaper, test_accel, scv) <= TARGET_SMOOTHING)
         return max_accel
 
@@ -364,14 +450,14 @@ class ShaperCalibrate:
         all_shapers = []
         shapers = shapers or AUTOTUNE_SHAPERS
         for shaper_name in shapers:
-            shaper_cfg = shaper_defs.get_shaper_cfg(shaper_name)
-            if shaper_defs.get_shaper_cfg(shaper_name) is None:
+            if (shaper_defs.get_shaper_cfg(shaper_name) is None and
+                    shaper_defs.get_smoother_cfg(shaper_name) is None):
                 if logger is not None:
                     logger("Unknown shaper %s" % shaper_name)
                 continue
             try:
-                shaper_defs.init_shaper(shaper_name, shaper_cfg.min_freq,
-                                        shaper_defs.DEFAULT_DAMPING_RATIO)
+                self._init_shaper(shaper_name, self._get_min_freq(shaper_name),
+                                  shaper_defs.DEFAULT_DAMPING_RATIO)
             except Exception as e:
                 if logger is not None:
                     logger("Cannot initialize shaper %s: %s" % (shaper_name,

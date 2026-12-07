@@ -558,3 +558,54 @@ a manner similar to MZV input shaper as, e.g. `ei(v_tol=0.02)` or
  enough information. In this case one may have more luck with
  [scripts/graph_shaper.py](../scripts/graph_shaper.py)
  script, which is more flexible.
+
+### Smooth input shapers
+
+Besides the discrete input shapers above, Klipper supports smooth input
+shapers: `smooth_zv`, `smooth_mzv`, `smooth_ei`, `smooth_2hump_ei`,
+`smooth_zvd_ei`, and `smooth_si`. They were designed by Dmitry Butyugin
+and are polynomial smoothing kernels: instead of replaying the commanded
+motion as a few delayed copies, the toolhead position is a weighted
+average of the commanded motion over a short window. This keeps the
+vibration suppression of the corresponding discrete shaper while also
+suppressing higher frequencies, and usually gives less smoothing of the
+printed parts for the same vibration reduction. The kernel weight drops
+to zero at both ends of the window, which is what later allows the
+extruder to follow exactly the same smoothed motion.
+
+A smooth input shaper is selected and tuned like any other shaper:
+```
+[input_shaper]
+shaper_type_x: smooth_mzv
+shaper_freq_x: 48.2
+shaper_type_y: smooth_ei
+shaper_freq_y: 41.6
+```
+The frequency is the smoother design frequency; it is not
+interchangeable with the frequency of the discrete shaper of the same
+name, so calibrate it with
+`SHAPER_CALIBRATE SHAPERS=mzv,ei,smooth_mzv,smooth_ei,smooth_2hump_ei`
+or with the `--shapers` option of `scripts/calibrate_shaper.py`.
+`smoother_freq_<axis>` (and `SMOOTHER_FREQ_<AXIS>` in `SET_INPUT_SHAPER`)
+is accepted as an alias for configurations written for other Klipper
+forks.
+
+The table below lists approximate parameters of the smooth input
+shapers, computed with the residual vibration model used by the
+calibration for damping ratios from 0.075 to 0.15:
+
+| Smooth <br> shaper | Smoothing <br> time | Vibration reduction 20x <br> (5% vibration tolerance) | Vibration reduction 10x <br> (10% vibration tolerance) |
+|:--:|:--:|:--:|:--:|
+| SMOOTH_ZV | 0.67 / shaper_freq | N/A | ± 7% shaper_freq |
+| SMOOTH_MZV | 0.86 / shaper_freq | -5%...+7% shaper_freq | -11%...+18% shaper_freq |
+| SMOOTH_EI | 0.95 / shaper_freq | -7%...+13% shaper_freq | -13%...+58% shaper_freq |
+| SMOOTH_2HUMP_EI | 1.15 / shaper_freq | -8%...+130% shaper_freq | -15%...+145% shaper_freq |
+| SMOOTH_ZVD_EI | 1.48 / shaper_freq | -20%...+38% shaper_freq | -27%...+96% shaper_freq |
+| SMOOTH_SI | 1.25 / shaper_freq | from -9% shaper_freq up | from -15% shaper_freq up |
+
+The smoothing time is the full width of the kernel. As the weight is
+concentrated in the middle of the window, a smooth shaper causes less
+smoothing than a discrete shaper of the same duration: at 50 Hz,
+`smooth_ei` and `smooth_2hump_ei` cause about 0.09 and 0.10 mm of
+smoothing (at 5000 mm/s^2 and the default square corner velocity),
+compared to 0.13 and 0.23 mm for `ei` and `2hump_ei`.

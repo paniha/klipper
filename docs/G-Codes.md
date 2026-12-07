@@ -876,7 +876,9 @@ Modify input shaper parameters. Note that SHAPER_TYPE parameter resets
 input shaper for all axes even if different shaper types have
 been configured in [input_shaper] section. SHAPER_TYPE cannot be used
 together with any of SHAPER_TYPE_X, SHAPER_TYPE_Y, and SHAPER_TYPE_Z
-parameters. See [config reference](Config_Reference.md#input_shaper)
+parameters. For smooth input shapers (`smooth_mzv` and others),
+SHAPER_FREQ_<axis> sets the smoother frequency; SMOOTHER_FREQ_<axis> is
+accepted as an alias. See [config reference](Config_Reference.md#input_shaper)
 for more details on each of these parameters.
 
 ### [led]
@@ -1411,11 +1413,15 @@ frequency response is calculated (across all probe points) and written into
 #### SHAPER_CALIBRATE
 `SHAPER_CALIBRATE [AXIS=<axis>] [NAME=<name>] [FREQ_START=<min_freq>]
 [FREQ_END=<max_freq>] [ACCEL_PER_HZ=<accel_per_hz>][HZ_PER_SEC=<hz_per_sec>]
-[CHIPS=<chip_name>] [MAX_SMOOTHING=<max_smoothing>] [INPUT_SHAPING=<0:1>]`:
+[CHIPS=<chip_name>] [MAX_SMOOTHING=<max_smoothing>] [INPUT_SHAPING=<0:1>]
+[SHAPERS=<shaper1>,<shaper2>,...]`:
 Similarly to `TEST_RESONANCES`, runs
 the resonance test as configured, and tries to find the optimal
 parameters for the input shaper for the requested axis (or both X and
-Y axes if `AXIS` parameter is unset). If `MAX_SMOOTHING` is unset, its
+Y axes if `AXIS` parameter is unset). `SHAPERS` limits the search to
+the listed shaper types, which may include smooth input shapers (e.g.
+`SHAPERS=mzv,ei,smooth_mzv,smooth_ei`); by default the zv, mzv, ei,
+2hump_ei, and 3hump_ei shapers are tested. If `MAX_SMOOTHING` is unset, its
 value is taken from `[resonance_tester]` section, with the default
 being unset. See the
 [Max smoothing](Measuring_Resonances.md#max-smoothing) of the

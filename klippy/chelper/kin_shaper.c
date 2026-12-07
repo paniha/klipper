@@ -10,6 +10,7 @@
 #include <stdlib.h> // malloc
 #include <string.h> // memset
 #include "compiler.h" // __visible
+#include "integrate.h" // struct smoother
 #include "itersolve.h" // struct stepper_kinematics
 #include "trapq.h" // struct move
 
@@ -117,6 +118,69 @@ calc_position(struct move *m, int axis, double move_time
 
 
 /****************************************************************
+ * Generic position calculation via smoother integration
+ ****************************************************************/
+
+// Calculate the definitive integral over a range of moves
+static double
+range_integrate(const struct move *m, int axis, double move_time
+                , const struct smoother *sm)
+{
+    move_time += sm->t_offs;
+    while (unlikely(move_time < 0.)) {
+        m = list_prev_entry(m, node);
+        move_time += m->move_t;
+    }
+    while (unlikely(move_time > m->move_t)) {
+        move_time -= m->move_t;
+        m = list_next_entry(m, node);
+    }
+    // Calculate integral for the current move
+    double start = move_time - sm->hst, end = move_time + sm->hst;
+    double t0 = move_time;
+    if (unlikely(start >= 0. && end <= m->move_t))
+        return integrate_move(m, axis, m->start_pos.axis[axis - 'x'],
+                              t0, &sm->pm_diff, NULL);
+    smoother_antiderivatives left =
+        likely(start < 0.) ? calc_antiderivatives(sm, t0) : sm->p_hst;
+    smoother_antiderivatives right =
+        likely(end > m->move_t) ? calc_antiderivatives(sm, t0 - m->move_t)
+                                : sm->m_hst;
+    smoother_antiderivatives diff = diff_antiderivatives(&right, &left);
+    double res = integrate_move(m, axis, m->start_pos.axis[axis - 'x'],
+                                t0, &diff, NULL);
+    // Integrate over previous moves
+    const struct move *prev = m;
+    while (likely(start < 0.)) {
+        prev = list_prev_entry(prev, node);
+        start += prev->move_t;
+        t0 += prev->move_t;
+        smoother_antiderivatives r = left;
+        left = likely(start < 0.) ? calc_antiderivatives(sm, t0)
+                                  : sm->p_hst;
+        diff = diff_antiderivatives(&r, &left);
+        res += integrate_move(prev, axis, prev->start_pos.axis[axis - 'x'],
+                              t0, &diff, NULL);
+    }
+    // Integrate over future moves
+    t0 = move_time;
+    while (likely(end > m->move_t)) {
+        end -= m->move_t;
+        t0 -= m->move_t;
+        m = list_next_entry(m, node);
+        smoother_antiderivatives l = right;
+        right = likely(end > m->move_t) ? calc_antiderivatives(sm,
+                                                               t0 - m->move_t)
+                                        : sm->m_hst;
+        diff = diff_antiderivatives(&right, &l);
+        res += integrate_move(m, axis, m->start_pos.axis[axis - 'x'],
+                              t0, &diff, NULL);
+    }
+    return res;
+}
+
+
+/****************************************************************
  * Kinematics-related shaper code
  ****************************************************************/
 
@@ -127,7 +191,25 @@ struct input_shaper {
     struct stepper_kinematics *orig_sk;
     struct move m;
     struct shaper_pulses sp[3];
+    struct smoother sm[3];
 };
+
+// Position of one axis: a discrete shaper, or else a smoother
+static inline double
+shaped_position(struct input_shaper *is, struct move *m, int axis
+                , double move_time)
+{
+    int i = axis - 'x';
+    if (is->sp[i].num_pulses)
+        return calc_position(m, axis, move_time, &is->sp[i]);
+    return range_integrate(m, axis, move_time, &is->sm[i]);
+}
+
+static inline int
+is_shaped(struct input_shaper *is, int axis_ind)
+{
+    return is->sp[axis_ind].num_pulses || is->sm[axis_ind].hst;
+}
 
 // Optimized calc_position when only x axis is needed
 static double
@@ -135,10 +217,9 @@ shaper_x_calc_position(struct stepper_kinematics *sk, struct move *m
                        , double move_time)
 {
     struct input_shaper *is = container_of(sk, struct input_shaper, sk);
-    struct shaper_pulses *sx = &is->sp[0];
-    if (!sx->num_pulses)
+    if (!is_shaped(is, 0))
         return is->orig_sk->calc_position_cb(is->orig_sk, m, move_time);
-    is->m.start_pos.x = calc_position(m, 'x', move_time, sx);
+    is->m.start_pos.x = shaped_position(is, m, 'x', move_time);
     return is->orig_sk->calc_position_cb(is->orig_sk, &is->m, DUMMY_T);
 }
 
@@ -148,10 +229,9 @@ shaper_y_calc_position(struct stepper_kinematics *sk, struct move *m
                        , double move_time)
 {
     struct input_shaper *is = container_of(sk, struct input_shaper, sk);
-    struct shaper_pulses *sy = &is->sp[1];
-    if (!sy->num_pulses)
+    if (!is_shaped(is, 1))
         return is->orig_sk->calc_position_cb(is->orig_sk, m, move_time);
-    is->m.start_pos.y = calc_position(m, 'y', move_time, sy);
+    is->m.start_pos.y = shaped_position(is, m, 'y', move_time);
     return is->orig_sk->calc_position_cb(is->orig_sk, &is->m, DUMMY_T);
 }
 
@@ -161,10 +241,9 @@ shaper_z_calc_position(struct stepper_kinematics *sk, struct move *m
                        , double move_time)
 {
     struct input_shaper *is = container_of(sk, struct input_shaper, sk);
-    struct shaper_pulses *sz = &is->sp[2];
-    if (!sz->num_pulses)
+    if (!is_shaped(is, 2))
         return is->orig_sk->calc_position_cb(is->orig_sk, m, move_time);
-    is->m.start_pos.z = calc_position(m, 'z', move_time, sz);
+    is->m.start_pos.z = shaped_position(is, m, 'z', move_time);
     return is->orig_sk->calc_position_cb(is->orig_sk, &is->m, DUMMY_T);
 }
 
@@ -174,15 +253,15 @@ shaper_xyz_calc_position(struct stepper_kinematics *sk, struct move *m
                          , double move_time)
 {
     struct input_shaper *is = container_of(sk, struct input_shaper, sk);
-    if (!is->sp[0].num_pulses && !is->sp[1].num_pulses && !is->sp[2].num_pulses)
+    if (!is_shaped(is, 0) && !is_shaped(is, 1) && !is_shaped(is, 2))
         return is->orig_sk->calc_position_cb(is->orig_sk, m, move_time);
     is->m.start_pos = move_get_coord(m, move_time);
-    if (is->sp[0].num_pulses)
-        is->m.start_pos.x = calc_position(m, 'x', move_time, &is->sp[0]);
-    if (is->sp[1].num_pulses)
-        is->m.start_pos.y = calc_position(m, 'y', move_time, &is->sp[1]);
-    if (is->sp[2].num_pulses)
-        is->m.start_pos.z = calc_position(m, 'z', move_time, &is->sp[2]);
+    if (is_shaped(is, 0))
+        is->m.start_pos.x = shaped_position(is, m, 'x', move_time);
+    if (is_shaped(is, 1))
+        is->m.start_pos.y = shaped_position(is, m, 'y', move_time);
+    if (is_shaped(is, 2))
+        is->m.start_pos.z = shaped_position(is, m, 'z', move_time);
     return is->orig_sk->calc_position_cb(is->orig_sk, &is->m, DUMMY_T);
 }
 
@@ -200,24 +279,24 @@ static void
 shaper_note_generation_time(struct input_shaper *is)
 {
     double pre_active = 0., post_active = 0.;
-    struct shaper_pulses *sx = &is->sp[0];
-    if ((is->sk.active_flags & AF_X) && sx->num_pulses) {
-        pre_active = sx->pulses[sx->num_pulses-1].t;
-        post_active = -sx->pulses[0].t;
-    }
-    struct shaper_pulses *sy = &is->sp[1];
-    if ((is->sk.active_flags & AF_Y) && sy->num_pulses) {
-        pre_active = sy->pulses[sy->num_pulses-1].t > pre_active
-            ? sy->pulses[sy->num_pulses-1].t : pre_active;
-        post_active = -sy->pulses[0].t > post_active
-            ? -sy->pulses[0].t : post_active;
-    }
-    struct shaper_pulses *sz = &is->sp[2];
-    if ((is->sk.active_flags & AF_Z) && sz->num_pulses) {
-        pre_active = sz->pulses[sz->num_pulses-1].t > pre_active
-            ? sz->pulses[sz->num_pulses-1].t : pre_active;
-        post_active = -sz->pulses[0].t > post_active
-            ? -sz->pulses[0].t : post_active;
+    int i;
+    for (i = 0; i < ARRAY_SIZE(KIN_FLAGS); i++) {
+        if (!(is->sk.active_flags & KIN_FLAGS[i]))
+            continue;
+        double pre = 0., post = 0.;
+        struct shaper_pulses *sp = &is->sp[i];
+        struct smoother *sm = &is->sm[i];
+        if (sp->num_pulses) {
+            pre = sp->pulses[sp->num_pulses-1].t;
+            post = -sp->pulses[0].t;
+        } else if (sm->hst) {
+            pre = sm->hst + sm->t_offs;
+            post = sm->hst - sm->t_offs;
+        }
+        if (pre > pre_active)
+            pre_active = pre;
+        if (post > post_active)
+            post_active = post;
     }
     is->sk.gen_steps_pre_active = pre_active;
     is->sk.gen_steps_post_active = post_active;
@@ -279,6 +358,25 @@ input_shaper_set_shaper_params(struct stepper_kinematics *sk, char axis
     // Ignore input shaper update if the axis is not active
     if (is->orig_sk->active_flags & KIN_FLAGS[axis_ind]) {
         status = init_shaper(n, a, t, sp);
+        memset(&is->sm[axis_ind], 0, sizeof(is->sm[axis_ind]));
+        shaper_note_generation_time(is);
+    }
+    return status;
+}
+
+// Use a polynomial smoother (a "smooth" input shaper) on an axis
+int __visible
+input_shaper_set_smoother_params(struct stepper_kinematics *sk, char axis
+                                 , int n, double a[], double t_sm)
+{
+    int axis_ind = axis-'x';
+    if (axis_ind < 0 || axis_ind >= ARRAY_SIZE(KIN_FLAGS))
+        return -1;
+    struct input_shaper *is = container_of(sk, struct input_shaper, sk);
+    int status = 0;
+    if (is->orig_sk->active_flags & KIN_FLAGS[axis_ind]) {
+        status = init_smoother(n, a, t_sm, &is->sm[axis_ind]);
+        is->sp[axis_ind].num_pulses = 0;
         shaper_note_generation_time(is);
     }
     return status;

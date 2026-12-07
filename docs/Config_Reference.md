@@ -1802,7 +1802,11 @@ the [command reference](G-Codes.md#input_shaper).
 #   A type of the input shaper to use for all axes. Supported
 #   shapers are zv, mzv, zvd, ei, 2hump_ei, and 3hump_ei. Some shapers
 #   support optional additional parameters, e.g. mzv(n=4,t=0.9) or
-#   ei(v_tol=0.1). The default is mzv input shaper (without parameters).
+#   ei(v_tol=0.1). The smooth input shapers smooth_zv, smooth_mzv,
+#   smooth_ei, smooth_2hump_ei, smooth_zvd_ei, and smooth_si are also
+#   supported (see [smooth input shapers](Resonance_Compensation.md#smooth-input-shapers));
+#   for them shaper_freq_<axis> sets the smoother frequency. The
+#   default is mzv input shaper (without parameters).
 #shaper_type_x:
 #shaper_type_y:
 #shaper_type_z:
@@ -1815,7 +1819,8 @@ the [command reference](G-Codes.md#input_shaper).
 #   Damping ratios of vibrations of X and Y axes used by input shapers
 #   to improve vibration suppression. Default value is 0.1 which is a
 #   good all-round value for most printers. In most circumstances this
-#   parameter requires no tuning and should not be changed.
+#   parameter requires no tuning and should not be changed. Smooth
+#   input shapers accept damping ratios up to 0.25.
 ```
 
 ### [adxl345]

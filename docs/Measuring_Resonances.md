@@ -863,6 +863,13 @@ Fitted shaper '3hump_ei' frequency = 59.0 Hz (vibrations = 0.0%, smoothing ~= 0.
 To avoid too much smoothing with '3hump_ei', suggested max_accel <= 2500 mm/sec^2
 Recommended shaper_type_y = mzv, shaper_freq_y = 36.8 Hz
 ```
+Smooth input shapers are not part of the default search. To include
+them, list the shapers to test, for example
+`SHAPER_CALIBRATE SHAPERS=mzv,ei,smooth_mzv,smooth_ei,smooth_2hump_ei`
+(or `--shapers=mzv,ei,smooth_mzv,smooth_ei,smooth_2hump_ei` for
+`scripts/calibrate_shaper.py`). See
+[smooth input shapers](Resonance_Compensation.md#smooth-input-shapers).
+
 If you agree with the suggested parameters, you can execute `SAVE_CONFIG`
 now to save them and restart the Klipper. Note that this will not update
 `max_accel` value in `[printer]` section. You should update it manually

@@ -4,7 +4,7 @@
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import itertools, logging, math, os, time
-from . import shaper_calibrate
+from . import shaper_calibrate, shaper_defs
 
 class TestAxis:
     def __init__(self, axis=None, vib_dir=None):
@@ -459,6 +459,15 @@ class ResonanceTester:
         max_smoothing = gcmd.get_float(
                 "MAX_SMOOTHING", self.max_smoothing, minval=0.05)
 
+        shapers = gcmd.get("SHAPERS", None)
+        if shapers is not None:
+            shapers = [s.strip() for s in shapers.lower().split(',')
+                       if s.strip()]
+            for s in shapers:
+                if (shaper_defs.get_shaper_cfg(s) is None and
+                        shaper_defs.get_smoother_cfg(s) is None):
+                    raise gcmd.error("Unknown shaper '%s' in SHAPERS" % (s,))
+
         name_suffix = gcmd.get("NAME", time.strftime("%Y%m%d_%H%M%S"))
         if not self.is_valid_name_suffix(name_suffix):
             raise gcmd.error("Invalid NAME parameter")
@@ -484,8 +493,9 @@ class ResonanceTester:
             scv = toolhead_info['square_corner_velocity']
             max_freq = self._get_max_calibration_freq()
             best_shaper, all_shapers = helper.find_best_shaper(
-                    calibration_data[axis], max_smoothing=max_smoothing,
-                    scv=scv, max_freq=max_freq, logger=gcmd.respond_info)
+                    calibration_data[axis], shapers=shapers,
+                    max_smoothing=max_smoothing, scv=scv, max_freq=max_freq,
+                    logger=gcmd.respond_info)
             gcmd.respond_info(
                     "Recommended shaper_type_%s = %s, shaper_freq_%s = %.1f Hz"
                     % (axis_name, best_shaper.name,
