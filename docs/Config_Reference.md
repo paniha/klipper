@@ -58,6 +58,13 @@ serial:
 #   sending a Klipper command to the micro-controller so that it can
 #   reset itself. The default is 'arduino' if the micro-controller
 #   communicates over a serial port, 'command' otherwise.
+#trsync_timeout_max: 0.100
+#   The longest time (in seconds) a homing or probing move that spans
+#   several micro-controllers waits for news from one of them before
+#   it stops with "Communication timeout during homing". The timeout
+#   starts at 0.025 seconds and grows with the slowest link's measured
+#   round trip time, up to this value. Only valid in the main [mcu]
+#   section. The default is 0.100 seconds.
 ```
 
 ### [mcu my_extra_mcu]

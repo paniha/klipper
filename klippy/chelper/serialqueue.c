@@ -1050,6 +1050,16 @@ serialqueue_get_stats(struct serialqueue *sq, char *buf, int len)
              , stats.ready_bytes, stats.transmit_requests.upcoming_bytes);
 }
 
+// Report the smoothed round trip time and its variation (in seconds)
+void __visible
+serialqueue_get_rtt(struct serialqueue *sq, double *rtt)
+{
+    pthread_mutex_lock(&sq->lock);
+    rtt[0] = sq->srtt;
+    rtt[1] = sq->rttvar;
+    pthread_mutex_unlock(&sq->lock);
+}
+
 // Extract old messages stored in the debug queues
 int __visible
 serialqueue_extract_old(struct serialqueue *sq, int sentq

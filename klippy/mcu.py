@@ -283,6 +283,10 @@ class MCU_trsync:
 
 TRSYNC_TIMEOUT = 0.025
 TRSYNC_SINGLE_MCU_TIMEOUT = 0.250
+TRSYNC_TIMEOUT_MAX = 0.100
+# Share of the timeout left for a report to cross two links (each MCU
+# reports every 30% of the timeout)
+TRSYNC_LATENCY_SHARE = 0.7
 
 class TriggerDispatch:
     def __init__(self, mcu):
@@ -291,6 +295,7 @@ class TriggerDispatch:
         ffi_main, ffi_lib = chelper.get_ffi()
         self._trdispatch = ffi_main.gc(ffi_lib.trdispatch_alloc(), ffi_lib.free)
         self._trsyncs = [MCU_trsync(mcu, self._trdispatch)]
+        self._logged_timeout = TRSYNC_TIMEOUT
     def get_oid(self):
         return self._trsyncs[0].get_oid()
     def get_command_queue(self):
@@ -316,9 +321,9 @@ class TriggerDispatch:
     def start(self, print_time):
         reactor = self._mcu.get_printer().get_reactor()
         self._trigger_completion = reactor.completion()
-        expire_timeout = TRSYNC_TIMEOUT
-        if len(self._trsyncs) == 1:
-            expire_timeout = TRSYNC_SINGLE_MCU_TIMEOUT
+        expire_timeout = TRSYNC_SINGLE_MCU_TIMEOUT
+        if len(self._trsyncs) > 1:
+            expire_timeout = self._calc_multi_mcu_timeout()
         for i, trsync in enumerate(self._trsyncs):
             report_offset = float(i) / len(self._trsyncs)
             trsync.start(print_time, report_offset,
@@ -327,6 +332,21 @@ class TriggerDispatch:
         ffi_main, ffi_lib = chelper.get_ffi()
         ffi_lib.trdispatch_start(self._trdispatch, etrsync.REASON_HOST_REQUEST)
         return self._trigger_completion
+    def _calc_multi_mcu_timeout(self):
+        # Allow for the slowest link's measured round trip, so a slow but
+        # working link doesn't end the move with a communication timeout
+        rtt = max(srtt + 4. * rttvar
+                  for srtt, rttvar in [t.get_mcu().get_link_rtt()
+                                       for t in self._trsyncs])
+        main_mcu = self._mcu.get_printer().lookup_object('mcu')
+        max_timeout = main_mcu.get_trsync_timeout_max()
+        timeout = min(max_timeout,
+                      max(TRSYNC_TIMEOUT, rtt / TRSYNC_LATENCY_SHARE))
+        if abs(timeout - self._logged_timeout) > .2 * self._logged_timeout:
+            logging.info("Multi-mcu homing timeout %.1fms (slowest link"
+                         " round trip %.1fms)", timeout * 1000., rtt * 1000.)
+            self._logged_timeout = timeout
+        return timeout
     def wait_end(self, end_time):
         etrsync = self._trsyncs[0]
         etrsync.set_home_end_time(end_time)
@@ -1179,6 +1199,11 @@ class MCU:
         self._config_helper = MCUConfigHelper(self, self._conn_helper)
         self._stats_helper = MCUStatsHelper(self, self._conn_helper)
         printer.load_object(config, "error_mcu")
+        self._trsync_timeout_max = TRSYNC_TIMEOUT_MAX
+        if self._name == 'mcu':
+            self._trsync_timeout_max = config.getfloat(
+                'trsync_timeout_max', TRSYNC_TIMEOUT_MAX,
+                minval=TRSYNC_TIMEOUT, maxval=TRSYNC_SINGLE_MCU_TIMEOUT)
         # Alter time reporting when debugging
         if self.is_fileoutput():
             def dummy_estimated_print_time(eventtime):
@@ -1190,6 +1215,10 @@ class MCU:
         return self._printer
     def is_fileoutput(self):
         return self._printer.get_start_args().get('debugoutput') is not None
+    def get_link_rtt(self):
+        return self._serial.get_rtt()
+    def get_trsync_timeout_max(self):
+        return self._trsync_timeout_max
     # MCU Configuration wrappers
     def setup_pin(self, pin_type, pin_params):
         return self._config_helper.setup_pin(pin_type, pin_params)

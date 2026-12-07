@@ -240,6 +240,13 @@ class SerialReader:
         self.ffi_lib.serialqueue_get_stats(self.serialqueue,
                                            self.stats_buf, len(self.stats_buf))
         return str(self.ffi_main.string(self.stats_buf).decode())
+    def get_rtt(self):
+        # Smoothed round trip time and its variation (0. until measured)
+        if self.serialqueue is None:
+            return 0., 0.
+        rtt = self.ffi_main.new('double[2]')
+        self.ffi_lib.serialqueue_get_rtt(self.serialqueue, rtt)
+        return rtt[0], rtt[1]
     def get_reactor(self):
         return self.reactor
     def get_msgparser(self):
