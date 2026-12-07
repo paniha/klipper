@@ -1229,7 +1229,13 @@ PAUSE. It is recommended to add this to your start gcode to make sure
 the paused state is fresh for each print.
 
 #### CANCEL_PRINT
-`CANCEL_PRINT`: Cancels the current print.
+`CANCEL_PRINT`: Cancels the current print. When sent over the API (for
+example by the Cancel button of Mainsail or Fluidd) or from a
+[gcode_button](Config_Reference.md#gcode_button), it first aborts the
+command that is running, as [ABORT](#abort) does, so a cancel during a
+start macro does not wait for heating, homing or bed meshing to finish.
+See the `fast_cancel` option of
+[pause_resume](Config_Reference.md#pause_resume).
 
 ### [pid_calibrate]
 

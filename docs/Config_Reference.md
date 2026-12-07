@@ -1768,6 +1768,12 @@ information.
 #recover_velocity: 50.
 #   When capture/restore is enabled, the speed at which to return to
 #   the captured position (in mm/s). Default is 50.0 mm/s.
+#fast_cancel: True
+#   When True, a CANCEL_PRINT sent over the API or from a gcode_button
+#   first aborts the running command (see the ABORT command in
+#   G-Codes.md), instead of waiting for it to finish. Set to False to
+#   queue CANCEL_PRINT behind the running command. The default is
+#   True.
 ```
 
 ### [firmware_retraction]
@@ -3780,9 +3786,9 @@ pin:
 #   The default is 4700 ohms.
 #press_gcode:
 #   A list of G-Code commands to execute when the button is pressed.
-#   G-Code templates are supported. A press_gcode of just ABORT acts
-#   at once, even while another command runs (see the ABORT command in
-#   G-Codes.md). This parameter must be provided.
+#   G-Code templates are supported. A press_gcode of just ABORT or
+#   CANCEL_PRINT acts at once, even while another command runs (see
+#   the ABORT command in G-Codes.md). This parameter must be provided.
 #release_gcode:
 #   A list of G-Code commands to execute when the button is released.
 #   G-Code templates are supported. The default is to not run any

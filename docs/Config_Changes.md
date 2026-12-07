@@ -46,6 +46,14 @@ See [Adding a host module](Code_Overview.md#adding-a-host-module) for
 the list. Move transforms must pass moves on through their
 `next_transform` attribute.
 
+20261207: `CANCEL_PRINT` sent over the API (such as the Cancel button
+of Mainsail or Fluidd) or from a `[gcode_button]` now aborts the
+running command first, instead of waiting for it to finish. A cancel
+during a start macro therefore ends heating, homing or bed meshing at
+once, and the rest of that macro does not run. Set
+`fast_cancel: False` in the `[pause_resume]` section to restore the
+previous behavior.
+
 20261205: Filament width sensors no longer issue `M221`. Their flow
 compensation is applied as a separate factor, reported as
 `printer.gcode_move.flow_compensation`, and `M221` values set by the

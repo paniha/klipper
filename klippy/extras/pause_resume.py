@@ -9,6 +9,7 @@ class PauseResume:
         self.printer = config.get_printer()
         self.gcode = self.printer.lookup_object('gcode')
         self.recover_velocity = config.getfloat('recover_velocity', 50.)
+        self.fast_cancel = config.getboolean('fast_cancel', True)
         self.v_sd = None
         self.is_paused = False
         self.sd_paused = False
@@ -23,6 +24,9 @@ class PauseResume:
                                     desc=self.cmd_CLEAR_PAUSE_help)
         self.gcode.register_command("CANCEL_PRINT", self.cmd_CANCEL_PRINT,
                                     desc=self.cmd_CANCEL_PRINT_help)
+        if self.fast_cancel:
+            self.gcode.register_fast_command("CANCEL_PRINT",
+                                             self._fast_cancel)
         webhooks = self.printer.lookup_object('webhooks')
         webhooks.register_endpoint("pause_resume/cancel",
                                    self._handle_cancel_request)
@@ -32,8 +36,15 @@ class PauseResume:
                                    self._handle_resume_request)
     def handle_connect(self):
         self.v_sd = self.printer.lookup_object('virtual_sdcard', None)
+    def _fast_cancel(self):
+        # Abort what is running (often the start macro), then cancel
+        gen = self.gcode.request_abort("print cancelled")
+        self.gcode.finish_abort(gen, "CANCEL_PRINT")
     def _handle_cancel_request(self, web_request):
-        self.gcode.run_script("CANCEL_PRINT")
+        if self.fast_cancel:
+            self._fast_cancel()
+        else:
+            self.gcode.run_script("CANCEL_PRINT")
     def _handle_pause_request(self, web_request):
         self.gcode.run_script("PAUSE")
     def _handle_resume_request(self, web_request):
