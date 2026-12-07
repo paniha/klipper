@@ -195,6 +195,7 @@ class LookAheadQueue:
 BUFFER_TIME_HIGH = 1.0
 BUFFER_TIME_START = 0.250
 PRIMING_CMD_TIME = 0.100
+DWELL_ABORT_STEP = 0.500
 
 # Main code to track events (and their timing) on the printer toolhead
 class ToolHead:
@@ -428,9 +429,18 @@ class ToolHead:
                 curpos[i] = coord[i]
         self.move(curpos, speed)
         self.printer.send_event("toolhead:manual_move")
-    def dwell(self, delay):
+    def dwell(self, delay, abort_check=None):
         self._flush_lookahead()
-        next_print_time = self.get_last_move_time() + max(0., delay)
+        start_time = self.get_last_move_time()
+        next_print_time = start_time + max(0., delay)
+        if abort_check is not None:
+            # Advance a long dwell in steps so an abort request can end it
+            step_time = start_time + DWELL_ABORT_STEP
+            while step_time < next_print_time:
+                self._advance_move_time(step_time)
+                self._check_pause()
+                abort_check()
+                step_time += DWELL_ABORT_STEP
         self._advance_move_time(next_print_time)
         self._check_pause()
     def wait_moves(self):
@@ -579,7 +589,8 @@ class ToolHeadCommandHelper:
     def cmd_G4(self, gcmd):
         # Dwell
         delay = gcmd.get_float('P', 0., minval=0.) / 1000.
-        self.toolhead.dwell(delay)
+        gcode = self.printer.lookup_object('gcode')
+        self.toolhead.dwell(delay, abort_check=gcode.check_abort)
     def cmd_M400(self, gcmd):
         # Wait for current moves to finish
         self.toolhead.wait_moves()

@@ -677,6 +677,25 @@ parameter, but this alias will be removed in the future.
 
 The gcode module is automatically loaded.
 
+#### ABORT
+`ABORT`: Stop the running command and any print in progress, without
+a shutdown. Commands normally run one after another, so a command sent
+while a long one runs (heating, `G28`, `BED_MESH_CALIBRATE`, a start
+macro) waits for it to finish. `ABORT` instead acts as soon as it
+arrives over the API, the serial port or a
+[gcode_button](Config_Reference.md#gcode_button). The running command,
+and any command already waiting, fails with an "Aborted" error at its
+next checkpoint: the next line of a macro, a heater wait (`M109`,
+`M190`, `TEMPERATURE_WAIT`), a homing or probing move, or a `G4` dwell.
+A print from [virtual_sdcard](Config_Reference.md#virtual_sdcard)
+stops without running `on_error_gcode`, is reported as cancelled, and
+`CANCEL_PRINT` is then run. Moves that were already planned still
+finish (up to about 2 seconds of motion), and an interrupted `G28`
+leaves the axes unhomed. Unlike `M112`, the micro-controllers keep
+running, so no `FIRMWARE_RESTART` is needed. Use `M112` when the
+printer must stop immediately. Inside a macro or a print file, `ABORT`
+ends that macro or print.
+
 #### RESTART
 `RESTART`: This will cause the host software to reload its config and
 perform an internal reset. This command will not clear error state

@@ -78,7 +78,7 @@ class ActionPolicy:
             commands = template.render()
             if not commands.strip():
                 return
-            self.gcode.run_script(commands)
+            self.gcode.run_script_request(commands)
         except:
             logging.exception("Script running error")
 

@@ -22,6 +22,31 @@ def multi_complete(printer, completions):
             lambda e, c=c: cp.complete(1) if c.wait() else 0)
     return cp
 
+# Completion for a homing move that also finishes when an abort is
+# requested (see gcode.request_abort())
+class AbortableTrigger:
+    def __init__(self, printer, trigger):
+        self.gcode = printer.lookup_object('gcode')
+        reactor = printer.get_reactor()
+        self.completion = reactor.completion()
+        self.aborted = False
+        if trigger.test():
+            self.completion.complete(trigger.wait())
+        else:
+            reactor.register_callback(lambda e: self._forward(trigger))
+        self.gcode.register_abort_callback(self._handle_abort)
+    def _forward(self, trigger):
+        res = trigger.wait()
+        if not self.completion.test():
+            self.completion.complete(res)
+    def _handle_abort(self):
+        if not self.completion.test():
+            self.aborted = True
+            self.completion.complete(1)
+    def finish(self):
+        self.gcode.unregister_abort_callback(self._handle_abort)
+        return self.aborted
+
 # Tracking of stepper positions during a homing/probing move
 class StepperPosition:
     def __init__(self, stepper, endstop_name):
@@ -76,6 +101,8 @@ class HomingMove:
                 for cp, tp in zip(cpos, thpos[:3])] + thpos[3:]
     def homing_move(self, movepos, speed, probe_pos=False,
                     triggered=True, check_triggered=True):
+        gcode = self.printer.lookup_object('gcode')
+        gcode.check_abort()
         # Notify start of homing/probing move
         self.printer.send_event("homing:homing_move_begin", self)
         # Note start location
@@ -96,11 +123,12 @@ class HomingMove:
                                           triggered=triggered)
             endstop_triggers.append(wait)
         all_endstop_trigger = multi_complete(self.printer, endstop_triggers)
+        move_trigger = AbortableTrigger(self.printer, all_endstop_trigger)
         self.toolhead.dwell(HOMING_START_DELAY)
         # Issue move
         error = None
         try:
-            self.toolhead.drip_move(movepos, speed, all_endstop_trigger)
+            self.toolhead.drip_move(movepos, speed, move_trigger.completion)
         except self.printer.command_error as e:
             error = "Error during homing move: %s" % (str(e),)
         # Wait for endstops to trigger
@@ -117,12 +145,14 @@ class HomingMove:
                 trigger_times[name] = trigger_time
             elif check_triggered and error is None:
                 error = "No trigger on %s after full movement" % (name,)
+        aborted = move_trigger.finish()
         # Determine stepper halt positions
         self.toolhead.flush_step_generation()
         for sp in self.stepper_positions:
             tt = trigger_times.get(sp.endstop_name, move_end_print_time)
             sp.note_home_end(tt)
-        if probe_pos:
+        if probe_pos or aborted:
+            # An aborted move stops short, so use where the steppers halted
             halt_steps = {sp.stepper_name: sp.halt_pos - sp.start_pos
                           for sp in self.stepper_positions}
             trig_steps = {sp.stepper_name: sp.trig_pos - sp.start_pos
@@ -131,8 +161,9 @@ class HomingMove:
             if trig_steps != halt_steps:
                 haltpos = self.calc_toolhead_pos(kin_spos, halt_steps)
             self.toolhead.set_position(haltpos)
-            for sp in self.stepper_positions:
-                sp.verify_no_probe_skew(haltpos)
+            if probe_pos and not aborted:
+                for sp in self.stepper_positions:
+                    sp.verify_no_probe_skew(haltpos)
         else:
             haltpos = trigpos = movepos
             over_steps = {sp.stepper_name: sp.halt_pos - sp.trig_pos
@@ -149,6 +180,9 @@ class HomingMove:
         except self.printer.command_error as e:
             if error is None:
                 error = str(e)
+        if aborted:
+            gcode.check_abort()
+            raise self.printer.command_error("Homing move aborted")
         if error is not None:
             raise self.printer.command_error(error)
         return trigpos

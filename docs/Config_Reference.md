@@ -3780,7 +3780,9 @@ pin:
 #   The default is 4700 ohms.
 #press_gcode:
 #   A list of G-Code commands to execute when the button is pressed.
-#   G-Code templates are supported. This parameter must be provided.
+#   G-Code templates are supported. A press_gcode of just ABORT acts
+#   at once, even while another command runs (see the ABORT command in
+#   G-Codes.md). This parameter must be provided.
 #release_gcode:
 #   A list of G-Code commands to execute when the button is released.
 #   G-Code templates are supported. The default is to not run any

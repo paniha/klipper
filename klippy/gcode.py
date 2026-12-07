@@ -8,6 +8,13 @@ import os, re, logging, collections, shlex, operator
 class CommandError(Exception):
     pass
 
+# Raised at a checkpoint when an abort has been requested
+class CommandAborted(CommandError):
+    pass
+
+# Commands that still run while an abort is pending
+ABORT_EXEMPT = ('ABORT', 'M112')
+
 # Custom "tuple" class for coordinates - add easy access to x, y, z components
 class Coord(tuple):
     __slots__ = ()
@@ -98,6 +105,7 @@ class GCodeCommand:
 # Parse and dispatch G-Code commands
 class GCodeDispatch:
     error = CommandError
+    abort_error = CommandAborted
     Coord = Coord
     def __init__(self, printer):
         self.printer = printer
@@ -115,13 +123,22 @@ class GCodeDispatch:
         self.mux_commands = {}
         self.gcode_help = {}
         self.status_commands = {}
+        # Abort handling (see request_abort())
+        self.abort_gen = self.abort_done_gen = 0
+        self.abort_reason = ""
+        self.abort_callbacks = []
+        self.input_abort_gens = collections.deque()
+        self.fast_commands = {'ABORT': self._fast_abort}
+        self.session_abort = None
+        self.abort_registered = False
         # Register commands needed before config file is loaded
-        handlers = ['M110', 'M112', 'M115',
+        handlers = ['M110', 'M112', 'M115', 'ABORT',
                     'RESTART', 'FIRMWARE_RESTART', 'ECHO', 'STATUS', 'HELP']
         for cmd in handlers:
             func = getattr(self, 'cmd_' + cmd)
             desc = getattr(self, 'cmd_' + cmd + '_help', None)
             self.register_command(cmd, func, True, desc)
+        self.abort_registered = True
     def is_traditional_gcode(self, cmd):
         # A "traditional" g-code command is a letter and followed by a number
         try:
@@ -131,6 +148,8 @@ class GCodeDispatch:
         except:
             return False
     def register_command(self, cmd, func, when_not_ready=False, desc=None):
+        if cmd == 'ABORT' and self.abort_registered:
+            return self._register_session_abort(func, desc)
         if func is None:
             old_cmd = self.ready_gcode_handlers.get(cmd)
             if cmd in self.ready_gcode_handlers:
@@ -155,6 +174,20 @@ class GCodeDispatch:
         if desc is not None:
             self.gcode_help[cmd] = desc
         self._build_status_commands()
+    def _register_session_abort(self, func, desc):
+        # Interactive tools (manual probing, calibration) handle ABORT
+        # themselves while their session is active
+        old = self.session_abort
+        if func is None:
+            self.session_abort = None
+            self.gcode_help['ABORT'] = self.cmd_ABORT_help
+            return old
+        if old is not None:
+            raise self.printer.config_error(
+                "gcode command ABORT already registered")
+        self.session_abort = func
+        if desc is not None:
+            self.gcode_help['ABORT'] = desc
     def register_mux_command(self, cmd, key, value, func, desc=None):
         prev = self.mux_commands.get(cmd)
         if prev is None:
@@ -220,6 +253,9 @@ class GCodeDispatch:
             # Invoke handler for command
             handler = self.gcode_handlers.get(cmd, self.cmd_default)
             try:
+                if (self.abort_gen > self.abort_done_gen and cmd
+                    and cmd not in ABORT_EXEMPT):
+                    self.check_abort()
                 handler(gcmd)
             except self.error as e:
                 self._respond_error(str(e))
@@ -241,6 +277,82 @@ class GCodeDispatch:
             self._process_commands(script.split('\n'), need_ack=False)
     def get_mutex(self):
         return self.mutex
+    def run_script_request(self, script):
+        # Run a script sent from outside (an API request or a button).
+        # ABORT and fast commands such as CANCEL_PRINT act at once
+        # instead of waiting for the running command to finish.
+        callback = self.fast_commands.get(script.strip().upper())
+        if callback is not None and self.is_printer_ready:
+            callback()
+            return
+        self.run_script(script)
+    def register_fast_command(self, cmd, callback):
+        self.fast_commands[cmd.upper()] = callback
+    # Abort handling.  An abort ends the running command, and any
+    # command already waiting to run, with a CommandAborted error at
+    # the next checkpoint (the next line of a macro, a heater wait, a
+    # homing or probing move, a long dwell).  Unlike M112 it does not
+    # shut down, so the micro-controllers keep running.
+    def request_abort(self, reason):
+        self.abort_gen += 1
+        self.abort_reason = reason
+        logging.info("Abort requested: %s", reason)
+        self.respond_info("Abort requested: %s" % (reason,), log=False)
+        for cb in list(self.abort_callbacks):
+            cb()
+        self.printer.send_event("gcode:request_abort")
+        return self.abort_gen
+    def is_abort_pending(self):
+        return self.abort_gen > self.abort_done_gen
+    def check_abort(self):
+        if self.abort_gen > self.abort_done_gen:
+            raise CommandAborted("Aborted: %s" % (self.abort_reason,))
+    def register_abort_callback(self, callback):
+        self.abort_callbacks.append(callback)
+    def unregister_abort_callback(self, callback):
+        if callback in self.abort_callbacks:
+            self.abort_callbacks.remove(callback)
+    def _end_abort(self, gen):
+        if gen > self.abort_done_gen:
+            self.abort_done_gen = gen
+    def finish_abort(self, gen, script=None):
+        # Wait for the aborted work to unwind, then run script (if any)
+        with self.mutex:
+            self._end_abort(gen)
+            if script:
+                self._process_commands(script.split('\n'), need_ack=False)
+    def _finish_abort_later(self, gen, script):
+        def finish(eventtime):
+            try:
+                self.finish_abort(gen, script)
+            except self.error:
+                pass # Already reported
+            except:
+                logging.exception("Error running script after abort")
+        self.printer.get_reactor().register_callback(finish)
+    def _abort_followup(self):
+        # After an ABORT, a print from virtual_sdcard is cancelled
+        vsd = self.printer.lookup_object('virtual_sdcard', None)
+        if (vsd is not None and vsd.is_active()
+            and 'CANCEL_PRINT' in self.gcode_handlers):
+            return "CANCEL_PRINT"
+        return None
+    def _fast_abort(self):
+        if self.session_abort is not None:
+            # Let the active session handle its ABORT in order
+            self.run_script("ABORT")
+            return
+        script = self._abort_followup()
+        gen = self.request_abort("ABORT requested")
+        self.finish_abort(gen, script)
+    def note_input_abort(self):
+        # ABORT arrived on the serial input while other work was queued
+        if self.session_abort is not None:
+            return
+        script = self._abort_followup()
+        gen = self.request_abort("ABORT received")
+        self.input_abort_gens.append(gen)
+        self._finish_abort_later(gen, script)
     def create_gcode_command(self, command, commandline, params):
         return GCodeCommand(self, command, commandline, params, False)
     # Response handling
@@ -341,6 +453,20 @@ class GCodeDispatch:
     def cmd_M112(self, gcmd):
         # Emergency Stop
         self.printer.invoke_shutdown("Shutdown due to M112 command")
+    cmd_ABORT_help = "Stop the running command and any print in progress"
+    def cmd_ABORT(self, gcmd):
+        if self.input_abort_gens:
+            # Acted on when the line arrived; work queued after it may run
+            self._end_abort(self.input_abort_gens.popleft())
+            return
+        if self.session_abort is not None:
+            self.session_abort(gcmd)
+            return
+        # ABORT inside a macro or a print file ends that macro or print
+        script = self._abort_followup()
+        gen = self.request_abort("ABORT command")
+        self._finish_abort_later(gen, script)
+        self.check_abort()
     def cmd_M115(self, gcmd):
         # Get Firmware Version and Capabilities
         software_version = self.printer.get_start_args().get('software_version')
@@ -434,6 +560,7 @@ class GCodeIO:
             self.reactor.pause(self.reactor.monotonic() + 0.010)
         self.gcode.request_restart('exit')
     m112_r = re.compile(r'^(?:[nN][0-9]+)?\s*[mM]112(?:\s|$)')
+    abort_r = re.compile(r'^(?:[nN][0-9]+)?\s*ABORT(?:[\s;*]|$)', re.I)
     def _process_data(self, eventtime):
         # Read input, separate by newline, and add to pending_commands
         try:
@@ -458,10 +585,12 @@ class GCodeIO:
             return
         # Handle case where multiple commands pending
         if len(pending_commands) < 20:
-            # Check for M112 out-of-order
+            # Check for M112 and ABORT out-of-order
             for line in lines:
                 if self.m112_r.match(line) is not None:
                     self.gcode.cmd_M112(None)
+                elif self.abort_r.match(line) is not None:
+                    self.gcode.note_input_abort()
         if self.is_processing_data:
             if len(pending_commands) >= 20:
                 # Stop reading input

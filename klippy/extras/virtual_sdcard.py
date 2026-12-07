@@ -26,6 +26,7 @@ class VirtualSD:
         # Work timer
         self.reactor = self.printer.get_reactor()
         self.must_pause_work = self.cmd_from_sd = False
+        self.print_aborted = False
         self.next_file_position = 0
         self.work_timer = None
         # Error handling
@@ -46,6 +47,8 @@ class VirtualSD:
         self.gcode.register_command(
             "SDCARD_PRINT_FILE", self.cmd_SDCARD_PRINT_FILE,
             desc=self.cmd_SDCARD_PRINT_FILE_help)
+        self.printer.register_event_handler("gcode:request_abort",
+                                            self._handle_abort)
         self.printer.register_event_handler("klippy:analyze_shutdown",
                                             self._handle_analyze_shutdown)
         self.printer.register_event_handler("gcode:debuginput_exit",
@@ -120,6 +123,11 @@ class VirtualSD:
             return 0.
     def is_active(self):
         return self.work_timer is not None
+    def _handle_abort(self):
+        # An abort stops the print at once (see gcode.request_abort())
+        if self.work_timer is not None:
+            self.must_pause_work = True
+            self.print_aborted = True
     def do_pause(self):
         if self.work_timer is not None:
             self.must_pause_work = True
@@ -300,6 +308,8 @@ class VirtualSD:
             try:
                 self.gcode.run_script(line)
             except self.gcode.error as e:
+                if self.print_aborted:
+                    break
                 error_message = str(e)
                 try:
                     self.gcode.run_script(self.on_error_gcode.render())
@@ -324,7 +334,15 @@ class VirtualSD:
         logging.info("Exiting SD card print (position %d)", self.file_position)
         self.work_timer = None
         self.cmd_from_sd = False
-        if error_message is not None:
+        if self.print_aborted:
+            # Aborted: end the print as cancelled (no on_error_gcode)
+            self.print_aborted = False
+            if self.current_file is not None:
+                self.current_file.close()
+                self.current_file = None
+                self.print_stats.note_cancel()
+            self.file_position = self.file_size = 0
+        elif error_message is not None:
             self.print_stats.note_error(error_message)
         elif self.current_file is not None:
             self.print_stats.note_pause()
