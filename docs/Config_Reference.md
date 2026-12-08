@@ -1702,6 +1702,42 @@ file for a Marlin compatible M808 G-Code macro.
 [sdcard_loop]
 ```
 
+### [pa_test]
+
+Support for the pressure advance tower test print (see the
+[pressure advance tower](Pressure_Advance.md#pressure-advance-tower)
+and the [PRINT_PA_TOWER command](G-Codes.md#pa_test)). Requires
+[virtual_sdcard].
+
+```
+[pa_test]
+#size_x:
+#size_y:
+#   The size (in mm) of the tower. The default is 50 by 40 mm, or less
+#   to fit the printer. size_x must be at least 40 and size_y at least
+#   30 and no more than 0.8 * size_x.
+#height: 50
+#   The height of the tower (in mm). The default is 50.
+#origin_x:
+#origin_y:
+#   The center of the tower. The default is the center of the bed.
+#layer_height: 0.2
+#first_layer_height: 0.2
+#   The layer heights (in mm). The defaults are 0.2.
+#perimeters: 2
+#   The number of perimeters of the tower. The default is 2.
+#brim_width: 10
+#   The width of the brim (in mm). The default is 10.
+#slow_velocity: 25
+#medium_velocity: 50
+#fast_velocity: 80
+#   The velocities (in mm/s) of the slow, medium and fast segments of
+#   the tower. The defaults are 25, 50 and 80.
+#filament_diameter: 1.75
+#   The filament diameter (in mm) used to compute the extrusion. The
+#   default is 1.75.
+```
+
 ### [force_move]
 
 Support manually moving stepper motors for diagnostic purposes. Note,

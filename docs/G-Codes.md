@@ -1127,6 +1127,31 @@ parsed as Python literals). If TEMPLATE is an empty string then this
 command will clear any previous template assigned to the pin (one can
 then use `SET_PIN` commands to manage the values directly).
 
+### [pa_test]
+
+The following command is available when the
+[pa_test config section](Config_Reference.md#pa_test) is enabled.
+
+#### PRINT_PA_TOWER
+`PRINT_PA_TOWER NOZZLE=<nozzle_diameter> TARGET_TEMP=<temperature>
+[STEP_HEIGHT=<height>] [FINAL_GCODE_ID=<delayed_gcode>]
+[HEIGHT=<height>] [SIZE_X=<size>] [SIZE_Y=<size>] [ORIGIN_X=<pos>]
+[ORIGIN_Y=<pos>] [PERIMETERS=<count>] [BRIM_WIDTH=<width>]
+[LAYER_HEIGHT=<height>] [FIRST_LAYER_HEIGHT=<height>]
+[SLOW_VELOCITY=<velocity>] [MEDIUM_VELOCITY=<velocity>]
+[FAST_VELOCITY=<velocity>] [SCV_VELOCITY=<velocity>]
+[FILAMENT_DIAMETER=<diameter>]`: Start printing the pressure advance
+tower through virtual_sdcard. TARGET_TEMP must match the target
+temperature of the active extruder (heat it before running the
+command). STEP_HEIGHT prints a slightly thicker layer every STEP_HEIGHT
+mm, to mark the bands of a TUNING_TOWER with BAND set.
+FINAL_GCODE_ID names a [delayed_gcode] section to run when the tower
+is done. The other parameters override the
+[pa_test config section](Config_Reference.md#pa_test); SCV_VELOCITY
+defaults to the square corner velocity. The command returns once the
+print has started, so it should be the last command of a macro. The
+print can be paused, resumed and cancelled like a file print.
+
 ### [palette2]
 
 The following commands are available when the
