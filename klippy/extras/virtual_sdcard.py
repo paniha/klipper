@@ -134,6 +134,8 @@ class VirtualSD:
     def do_cancel(self):
         if self.current_file is not None:
             self.do_pause()
+        # An aborted print may have closed the file while pausing
+        if self.current_file is not None:
             self.current_file.close()
             self.current_file = None
             self.print_stats.note_cancel()
@@ -144,6 +146,7 @@ class VirtualSD:
     def _reset_file(self):
         if self.current_file is not None:
             self.do_pause()
+        if self.current_file is not None:
             self.current_file.close()
             self.current_file = None
         self.file_position = self.file_size = 0
