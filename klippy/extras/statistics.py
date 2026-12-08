@@ -7,7 +7,7 @@ import os, time, logging
 
 class PrinterSysStats:
     def __init__(self, config):
-        printer = config.get_printer()
+        self.printer = printer = config.get_printer()
         self.last_process_time = self.total_process_time = 0.
         self.last_load_avg = 0.
         self.last_mem_avail = 0
@@ -45,9 +45,14 @@ class PrinterSysStats:
                 pass
         return (False, msg)
     def get_status(self, eventtime):
-        return {'sysload': self.last_load_avg,
-                'cputime': self.total_process_time,
-                'memavail': self.last_mem_avail}
+        sts = {'sysload': self.last_load_avg,
+               'cputime': self.total_process_time,
+               'memavail': self.last_mem_avail}
+        # Host stalls: reactor callbacks that ran long
+        gc = self.printer.lookup_object('garbage_collection', None)
+        if gc is not None:
+            sts.update(gc.get_stall_stats())
+        return sts
 
 class PrinterStats:
     def __init__(self, config):

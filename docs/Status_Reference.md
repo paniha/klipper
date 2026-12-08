@@ -525,6 +525,10 @@ The following information is available in the `system_stats` object
 (this object is always available):
 - `sysload`, `cputime`, `memavail`: Information on the host operating
   system and process load.
+- `reactor_stalls`, `longest_reactor_stall`, `last_reactor_stall`: The
+  number of times a host task kept Klipper's main loop busy for 50ms or
+  more, and the longest and the most recent such duration (in
+  seconds). Each one is also logged with the tasks involved.
 
 ## temperature sensors
 

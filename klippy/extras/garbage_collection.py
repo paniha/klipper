@@ -24,6 +24,7 @@ def _analyze_callback(eventtime, prev_eventtime, cbs):
     pretty_cbs = [get_function_owner(cb) for cb in cbs]
     logging.warning("Reactor %.3f busy for %.3f with:\n- %s" % (
         eventtime, duration, ',\n- '.join(pretty_cbs)))
+    return duration, pretty_cbs
 
 class GarbageCollection:
     def __init__(self, config):
@@ -43,6 +44,10 @@ class GarbageCollection:
                                            self._handle_disconnect)
         printer.register_event_handler("klippy:ready",
                                        self._handle_ready_latency)
+        # Reactor stalls (callbacks that ran THRESHOLD or longer)
+        self.stall_count = 0
+        self.longest_stall = self.last_stall = 0.
+        self.last_stall_callbacks = []
 
     def _handle_analyze_shutdown(self, msg, details):
         logging.info("Reactor garbage collection: %s", self._last_gc_times)
@@ -70,8 +75,21 @@ class GarbageCollection:
     def _handle_ready_latency(self):
         reactor = self.printer.get_reactor()
         def set_latency_notifier(eventtime):
-            reactor.set_latency_notifier(THRESHOLD, _analyze_callback)
+            reactor.set_latency_notifier(THRESHOLD, self._note_stall)
         reactor.register_callback(set_latency_notifier)
+
+    def _note_stall(self, eventtime, prev_eventtime, cbs):
+        duration, pretty_cbs = _analyze_callback(eventtime, prev_eventtime,
+                                                 cbs)
+        self.stall_count += 1
+        self.longest_stall = max(self.longest_stall, duration)
+        self.last_stall = duration
+        self.last_stall_callbacks = pretty_cbs
+
+    def get_stall_stats(self):
+        return {'reactor_stalls': self.stall_count,
+                'longest_reactor_stall': round(self.longest_stall, 3),
+                'last_reactor_stall': round(self.last_stall, 3)}
 
     def _handle_disconnect(self):
         logging.debug("Unfreezing garbage collection")
