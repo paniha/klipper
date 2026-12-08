@@ -48,10 +48,14 @@ class PrinterSysStats:
         sts = {'sysload': self.last_load_avg,
                'cputime': self.total_process_time,
                'memavail': self.last_mem_avail}
-        # Host stalls: reactor callbacks that ran long
+        # Host stalls: reactor callbacks that ran long, and how often the
+        # stall guard had to keep step generation going
         gc = self.printer.lookup_object('garbage_collection', None)
         if gc is not None:
             sts.update(gc.get_stall_stats())
+        mq = self.printer.lookup_object('motion_queuing', None)
+        if mq is not None:
+            sts.update(mq.get_guard_stats())
         return sts
 
 class PrinterStats:

@@ -269,6 +269,10 @@ class ToolHead:
         moves = self.lookahead.flush(lazy=lazy)
         if not moves:
             return
+        # If the stall guard ended the planned motion while the host was
+        # busy, the next moves start from a new print_time
+        if self.motion_queuing.check_guard_runout():
+            self.special_queuing_state = "NeedPrime"
         # Resync print_time if necessary
         if self.special_queuing_state:
             # Transition from "NeedPrime"/"Priming" state to main state

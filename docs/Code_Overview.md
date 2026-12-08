@@ -198,6 +198,15 @@ provides further information on the mechanics of moves.
   `PrinterMotionQueuing._flush_handler() ->
   PrinterMotionQueuing._advance_move_time() ->
   steppersyncmgr_gen_steps() -> se_start_gen_steps()`.
+  If that Python timer runs late (for example because another reactor
+  callback is slow), a "stall guard" thread in steppersync.c keeps
+  generating steps for the moves already placed on the trapq:
+  `guard_thread() -> guard_check() -> ssm_gen_steps()`. It only acts
+  once the flush timer is 0.1 seconds overdue and fewer than 0.25
+  seconds of steps are left, and never goes past the motion that
+  motion_queuing reported as planned. The host code and
+  the guard share the motion code under one lock (the
+  `MotionLockedLib` wrapper in klippy/chelper/__init__.py).
 
 * Klipper uses an
   [iterative solver](https://en.wikipedia.org/wiki/Root-finding_algorithm)

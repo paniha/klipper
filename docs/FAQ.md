@@ -396,6 +396,33 @@ only lose steps in increments of 4 full steps. (So, if one is using 16
 microsteps, then a lost step on the stepper would result in the "mcu:"
 step counter being off by a multiple of 64 microsteps.)
 
+## What happens when the host is briefly overloaded?
+
+Klipper's host software computes every step ahead of time and sends it
+to the micro-controller about half a second before it is due. That
+background work is normally scheduled by the Python main loop, so in
+the past a host task that kept the main loop busy for more than about
+half a second (a slow SD card, swapping, a heavy macro, another
+program hogging the CPU) ended the print with a "Timer too close"
+error.
+
+Step generation now has a fallback: if the main loop falls behind, a
+"stall guard" thread keeps generating the steps of the moves that have
+already been planned. Planned moves usually reach 0.5 to 1 second
+ahead, so shorter stalls pass without any effect on the print. If the
+main loop is busy for longer than the planned moves last, the toolhead
+stops where they end, Klipper reports "The host was busy for too long"
+in the console, and the print continues once the main loop is back.
+Such a sudden stop can leave a mark on the print, or skip steps at
+high speed, so the cause of the stall should still be fixed.
+
+Klipper logs every main loop stall of 50ms or more with the tasks
+involved, and counts them in the
+[system_stats status](Status_Reference.md#system_stats). Homing and
+probing moves are not covered by the stall guard, and neither are
+events that only the main loop can schedule (such as heater updates
+or pin changes requested during the stall).
+
 ## Why does Klipper report errors? I lost my print!
 
 Short answer: We want to know if our printers detect a problem so that

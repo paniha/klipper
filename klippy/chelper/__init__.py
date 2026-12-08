@@ -3,7 +3,7 @@
 # Copyright (C) 2016-2021  Kevin O'Connor <kevin@koconnor.net>
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import os, logging
+import os, re, logging
 import cffi
 
 
@@ -74,6 +74,24 @@ defs_steppersync = """
         struct steppersyncmgr *ssm);
     struct syncemitter *steppersyncmgr_gen_steps(struct steppersyncmgr *ssm
         , double flush_time, double gen_steps_time, double clear_history_time);
+    struct steppersyncmgr_status {
+        double last_flush_time, last_step_gen_time;
+        uint32_t guard_flushes, guard_runouts;
+        double guard_min_lead;
+        struct syncemitter *guard_error;
+    };
+    void steppersyncmgr_get_status(struct steppersyncmgr *ssm
+        , struct steppersyncmgr_status *status);
+    void steppersyncmgr_guard_update(struct steppersyncmgr *ssm
+        , double step_gen_limit, double need_step_gen_time
+        , double clear_history_time);
+    void steppersyncmgr_guard_set_time(struct steppersyncmgr *ssm
+        , double sys_time, double print_time);
+    void steppersyncmgr_guard_note_waketime(struct steppersyncmgr *ssm
+        , double waketime);
+    int steppersyncmgr_guard_enable(struct steppersyncmgr *ssm, int enable);
+    void motion_lock_acquire(void);
+    void motion_lock_release(void);
 """
 
 defs_itersolve = """
@@ -313,6 +331,41 @@ def check_build_c_library():
     os.rename(tempdestlib, destlib)
     return destlib
 
+# The motion code is shared with the stall guard thread in steppersync.c,
+# so calls into it hold the motion lock
+defs_motion = [
+    defs_stepcompress, defs_steppersync, defs_itersolve, defs_trapq,
+    defs_kin_cartesian, defs_kin_delta, defs_kin_deltesian, defs_kin_polar,
+    defs_kin_rotary_delta, defs_kin_winch, defs_kin_extruder,
+    defs_kin_extruder_smooth, defs_kin_shaper, defs_kin_idex,
+]
+motion_unlocked = [
+    'motion_lock_acquire', 'motion_lock_release', 'steppersyncmgr_free',
+]
+
+class MotionLockedLib:
+    def __init__(self, lib):
+        self._lib = lib
+        acquire = lib.motion_lock_acquire
+        release = lib.motion_lock_release
+        names = set()
+        for d in defs_motion:
+            names.update(re.findall(r"(\w+)\(", d))
+        for name in names:
+            if name in motion_unlocked or name.endswith('_model_func'):
+                # Not shared state, or passed to C as a function pointer
+                continue
+            func = getattr(lib, name)
+            def locked(*args, _func=func):
+                acquire()
+                try:
+                    return _func(*args)
+                finally:
+                    release()
+            setattr(self, name, locked)
+    def __getattr__(self, name):
+        return getattr(self._lib, name)
+
 FFI_main = None
 FFI_lib = None
 pyhelper_logging_callback = None
@@ -331,7 +384,7 @@ def get_ffi():
         FFI_main = cffi.FFI()
         for d in defs_all:
             FFI_main.cdef(d)
-        FFI_lib = FFI_main.dlopen(destlib)
+        FFI_lib = MotionLockedLib(FFI_main.dlopen(destlib))
         # Setup error logging
         pyhelper_logging_callback = FFI_main.callback("void func(const char *)",
                                                       logging_callback)

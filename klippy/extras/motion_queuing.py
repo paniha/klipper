@@ -35,6 +35,13 @@ class PrinterMotionQueuing:
         self.syncemitter_to_name = {}
         self.steppersyncs = []
         self.steppersyncmgr_gen_steps = ffi_lib.steppersyncmgr_gen_steps
+        self.steppersyncmgr_get_status = ffi_lib.steppersyncmgr_get_status
+        self.ssm_status = ffi_main.new('struct steppersyncmgr_status *')
+        # Stall guard (keeps step generation going while the reactor is
+        # blocked - see steppersync.c)
+        self.guard_active = False
+        self.guard_flushes = self.guard_runouts = 0
+        self.guard_runout_pending = False
         # History expiration
         self.clear_history_time = 0.
         # Flush notification callbacks
@@ -53,12 +60,14 @@ class PrinterMotionQueuing:
             flush_handler = self._flush_handler_debug
         self.flush_timer = self.reactor.register_timer(flush_handler)
         self.do_kick_flush_timer = True
-        self.last_flush_time = self.last_step_gen_time = 0.
         self.need_flush_time = self.need_step_gen_time = 0.
         # "Drip" timing (for homing and probing moves)
         self.drip_start_times = []
         # Register handlers
         printer.register_event_handler("klippy:shutdown", self._handle_shutdown)
+        printer.register_event_handler("klippy:ready", self._handle_ready)
+        printer.register_event_handler("klippy:disconnect",
+                                       self._handle_disconnect)
     # C trapq tracking
     def allocate_trapq(self):
         ffi_main, ffi_lib = chelper.get_ffi()
@@ -110,7 +119,93 @@ class PrinterMotionQueuing:
         # Calculate history expiration
         est_print_time = self.mcu.estimated_print_time(eventtime)
         self.clear_history_time = max(0., est_print_time - MOVE_HISTORY_EXPIRE)
-        return False, ""
+        self._check_guard()
+        self._update_guard()
+        if not self.guard_flushes and not self.guard_runouts:
+            return False, ""
+        return False, "stall_guard=%d/%d" % (self.guard_flushes,
+                                             self.guard_runouts)
+    # Step generation progress (the stall guard may advance it)
+    def _get_status(self):
+        self.steppersyncmgr_get_status(self.steppersyncmgr, self.ssm_status)
+        return self.ssm_status
+    @property
+    def last_flush_time(self):
+        return self._get_status().last_flush_time
+    @property
+    def last_step_gen_time(self):
+        return self._get_status().last_step_gen_time
+    # Stall guard
+    def _handle_ready(self):
+        if self.can_pause:
+            self.guard_active = True
+            self._set_guard_enabled(True)
+    def _handle_disconnect(self):
+        self.guard_active = False
+        self._set_guard_enabled(False)
+    def _set_guard_enabled(self, enable):
+        ffi_main, ffi_lib = chelper.get_ffi()
+        if enable:
+            self._update_guard()
+        ffi_lib.steppersyncmgr_guard_enable(self.steppersyncmgr, enable)
+    def _update_guard(self):
+        # Tell the guard how far the planned motion goes (and the clock)
+        if not self.guard_active:
+            return
+        ffi_main, ffi_lib = chelper.get_ffi()
+        need_sg_time = self.need_step_gen_time
+        ffi_lib.steppersyncmgr_guard_update(
+            self.steppersyncmgr, need_sg_time - 2. * self.kin_flush_delay,
+            need_sg_time, self.clear_history_time)
+        systime = self.reactor.monotonic()
+        est_print_time = self.mcu.estimated_print_time(systime)
+        ffi_lib.steppersyncmgr_guard_set_time(self.steppersyncmgr, systime,
+                                              est_print_time)
+    def _note_flush_waketime(self, waketime):
+        # The guard waits until the reactor's flush timer is overdue
+        if not self.guard_active:
+            return
+        ffi_main, ffi_lib = chelper.get_ffi()
+        ffi_lib.steppersyncmgr_guard_note_waketime(self.steppersyncmgr,
+                                                   waketime)
+    def _check_guard(self, report_error=True):
+        if not self.guard_active:
+            return
+        st = self._get_status()
+        ffi_main, ffi_lib = chelper.get_ffi()
+        if st.guard_error != ffi_main.NULL:
+            if not report_error:
+                return
+            msg = "Internal error in stepcompress"
+            queue_name = self.syncemitter_to_name.get(st.guard_error)
+            self.printer.invoke_shutdown(msg, {"queue_name": queue_name,
+                                               "source": "stall guard"})
+            return
+        if st.guard_flushes != self.guard_flushes:
+            logging.warning("Stall guard: generated steps %d times while"
+                            " the host was busy (smallest lead %.3fs)",
+                            st.guard_flushes - self.guard_flushes,
+                            st.guard_min_lead)
+            self.guard_flushes = st.guard_flushes
+        if st.guard_runouts != self.guard_runouts:
+            self.guard_runouts = st.guard_runouts
+            self.guard_runout_pending = True
+            msg = ("The host was busy for too long: the planned moves ran"
+                   " out and the toolhead stopped")
+            logging.warning("Stall guard: %s", msg)
+            gcode = self.printer.lookup_object('gcode')
+            gcode.respond_info(msg)
+    def check_guard_runout(self):
+        # Report (once) that the guard ended the planned motion
+        if not self.guard_active:
+            return False
+        self._check_guard(report_error=False)
+        pending = self.guard_runout_pending
+        self.guard_runout_pending = False
+        return pending
+    def get_guard_stats(self):
+        return {'stall_guard_flushes': self.guard_flushes,
+                'stall_guard_runouts': self.guard_runouts}
     # Flush notification callbacks
     def register_flush_callback(self, callback, can_add_trapq=False):
         if can_add_trapq:
@@ -126,6 +221,9 @@ class PrinterMotionQueuing:
     def get_kin_flush_delay(self):
         return self.kin_flush_delay
     def check_step_generation_scan_windows(self):
+        self._check_step_generation_scan_windows()
+        self._update_guard()
+    def _check_step_generation_scan_windows(self):
         ffi_main, ffi_lib = chelper.get_ffi()
         kin_flush_delay = SDS_CHECK_TIME
         for se in self.syncemitters:
@@ -142,10 +240,15 @@ class PrinterMotionQueuing:
     # Flush tracking
     def _handle_shutdown(self):
         self.can_pause = False
+        self.guard_active = False
+        self._set_guard_enabled(False)
     def _advance_flush_time(self, want_flush_time, want_step_gen_time=0.):
-        flush_time = max(want_flush_time, self.last_flush_time,
+        st = self._get_status()
+        last_flush_time = st.last_flush_time
+        last_step_gen_time = st.last_step_gen_time
+        flush_time = max(want_flush_time, last_flush_time,
                          want_step_gen_time - STEPCOMPRESS_FLUSH_TIME)
-        step_gen_time = max(want_step_gen_time, self.last_step_gen_time,
+        step_gen_time = max(want_step_gen_time, last_step_gen_time,
                             flush_time)
         # Invoke flush callbacks (if any)
         with self.reactor.assert_no_pause():
@@ -165,13 +268,12 @@ class PrinterMotionQueuing:
             err_details = {
                 "queue_name": queue_name,
                 "flush_time": flush_time, "step_gen_time": step_gen_time,
-                "last_flush_time": self.last_flush_time,
-                "last_step_gen_time": self.last_step_gen_time,
+                "last_flush_time": last_flush_time,
+                "last_step_gen_time": last_step_gen_time,
                 "clear_history_time": clear_history_time }
             self.printer.invoke_shutdown(msg, err_details)
             raise self.mcu.error(msg)
-        self.last_flush_time = flush_time
-        self.last_step_gen_time = step_gen_time
+        self._update_guard()
         # Move processed trapq entries to history list, and expire old history
         for trapq in self.trapqs:
             self.trapq_finalize_moves(trapq, trapq_free_time,
@@ -195,6 +297,7 @@ class PrinterMotionQueuing:
         return kin_time + self.kin_flush_delay
     def _flush_handler(self, eventtime):
         try:
+            self._check_guard()
             est_print_time = self.mcu.estimated_print_time(eventtime)
             aggr_sg_time = self.need_step_gen_time - 2.*self.kin_flush_delay
             if self.last_step_gen_time < aggr_sg_time:
@@ -228,9 +331,12 @@ class PrinterMotionQueuing:
                 self.do_kick_flush_timer = True
                 max_flush_time = self.need_flush_time + BGFLUSH_EXTRA_TIME
                 if self.last_flush_time >= max_flush_time:
+                    self._note_flush_waketime(self.reactor.NEVER)
                     return self.reactor.NEVER
                 waketime = self.last_flush_time - BGFLUSH_LOW_TIME
-            return eventtime + waketime - est_print_time
+            systime = eventtime + waketime - est_print_time
+            self._note_flush_waketime(systime)
+            return systime
         except:
             logging.exception("Exception in flush_handler")
             self.printer.invoke_shutdown("Exception in flush_handler")
@@ -261,17 +367,27 @@ class PrinterMotionQueuing:
             mq_time += self.kin_flush_delay
             self.need_step_gen_time = max(self.need_step_gen_time, mq_time)
         self.need_flush_time = max(self.need_flush_time, mq_time)
+        if is_step_gen:
+            self._update_guard()
         if self.do_kick_flush_timer:
             self.do_kick_flush_timer = False
             self.reactor.update_timer(self.flush_timer, self.reactor.NOW)
+            if self.guard_active:
+                self._note_flush_waketime(self.reactor.monotonic())
     # "Drip" timing (for homing and probing moves)
     def drip_update_time(self, start_time, end_time, drip_completion):
         self.drip_start_times.append(start_time)
+        # The guard must not generate steps past the drip segments
+        if self.guard_active:
+            self._set_guard_enabled(False)
         try:
             self._drip_update_time(start_time, end_time, drip_completion)
         finally:
             # Restore background flushing (even if an error occurred)
             self.drip_start_times.remove(start_time)
+            if self.guard_active and not self.drip_start_times:
+                self._note_flush_waketime(self.reactor.monotonic())
+                self._set_guard_enabled(True)
             self.reactor.update_timer(self.flush_timer, self.reactor.NOW)
     def _drip_update_time(self, start_time, end_time, drip_completion):
         self._await_flush_time(start_time)
