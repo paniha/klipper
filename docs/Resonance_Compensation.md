@@ -569,9 +569,7 @@ motion as a few delayed copies, the toolhead position is a weighted
 average of the commanded motion over a short window. This keeps the
 vibration suppression of the corresponding discrete shaper while also
 suppressing higher frequencies, and usually gives less smoothing of the
-printed parts for the same vibration reduction. The kernel weight drops
-to zero at both ends of the window, which is what later allows the
-extruder to follow exactly the same smoothed motion.
+printed parts for the same vibration reduction.
 
 A smooth input shaper is selected and tuned like any other shaper:
 ```
@@ -609,3 +607,24 @@ smoothing than a discrete shaper of the same duration: at 50 Hz,
 `smooth_ei` and `smooth_2hump_ei` cause about 0.09 and 0.10 mm of
 smoothing (at 5000 mm/s^2 and the default square corner velocity),
 compared to 0.13 and 0.23 mm for `ei` and `2hump_ei`.
+
+### Synchronizing the extruder with input shaping
+
+Input shaping changes the toolhead motion, but by default the extruder
+still follows the unshaped motion, so around corners and speed changes
+the extrusion rate is slightly out of step with the toolhead. With
+```
+[input_shaper]
+...
+enabled_extruders: extruder
+```
+the extruder motion follows the X and Y input shapers (discrete or
+smooth): the extrusion of each move is split into the shares that go
+with the X, Y, and Z motion, and the X and Y shares are smoothed with a
+kernel fitted to how the nozzle actually moves with that shaper (the
+shaped motion as filtered by the resonance of the axis), so pressure
+advance also works on the actual toolhead velocity. The kernels are fitted with
+numpy when the printer starts and whenever the input shaper changes.
+This uses the
+[smoothed extruder model](Pressure_Advance.md#the-smoothed-extruder-model);
+check the pressure advance value after enabling it.

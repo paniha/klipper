@@ -964,6 +964,31 @@ filament_diameter:
 #   smoother extruder movements. This parameter may not exceed 200ms.
 #   This setting only applies if pressure_advance is non-zero. The
 #   default is 0.040 (40 milliseconds).
+#pressure_advance_model: linear
+#   The pressure advance model: linear (the classic pressure advance
+#   set with pressure_advance), or one of the non-linear models tanh,
+#   recipr, and log, which are set with linear_advance,
+#   nonlinear_offset, and linearization_velocity. A non-linear model
+#   switches the extruder to the smoothed extruder model (see
+#   [non-linear pressure advance](Pressure_Advance.md#non-linear-pressure-advance)).
+#   The default is linear.
+#linear_advance: 0.0
+#nonlinear_offset: 0.0
+#linearization_velocity:
+#   Parameters of the non-linear pressure advance models. The advance
+#   (in mm of filament) at an extrusion velocity v (in mm/s of
+#   filament) is linear_advance * v + nonlinear_offset * V * f(v / V)
+#   where V is linearization_velocity and f(x) is tanh(x),
+#   x / (1 + x) or log(1 + x). At low velocities this behaves like a
+#   pressure_advance of linear_advance + nonlinear_offset (both in
+#   seconds); above linearization_velocity the non-linear part levels
+#   off. linearization_velocity must be set if nonlinear_offset is
+#   non-zero. The defaults are 0.
+#pressure_advance_time_offset: 0.0
+#   Time (in seconds, from -0.2 to 0.2) to shift the extruder motion
+#   relative to the toolhead motion; a positive value makes the
+#   extruder move earlier. A non-zero value switches the extruder to
+#   the smoothed extruder model. The default is 0.
 #
 # The remaining variables describe the extruder heater.
 heater_pin:
@@ -1821,6 +1846,14 @@ the [command reference](G-Codes.md#input_shaper).
 #   good all-round value for most printers. In most circumstances this
 #   parameter requires no tuning and should not be changed. Smooth
 #   input shapers accept damping ratios up to 0.25.
+#enabled_extruders:
+#   A comma separated list of extruders (for example: extruder) whose
+#   motion follows the input shaping of the X and Y axes, so that the
+#   extrusion rate (and the pressure advance) stays in step with the
+#   shaped toolhead motion. This switches these extruders to the
+#   smoothed extruder model (see
+#   [extruder synchronization](Resonance_Compensation.md#synchronizing-the-extruder-with-input-shaping)),
+#   which requires numpy. The default is no extruders.
 ```
 
 ### [adxl345]
@@ -2659,8 +2692,8 @@ STEPPER=my_stepper MOVE=10 SPEED=5". See
 MANUAL_STEPPER command. The steppers are not connected to the normal
 printer kinematics. A manual stepper can also follow an extruder (see
 SYNC_EXTRUDER_MOTION), and accepts the extruder_stepper options
-`extruder`, `pressure_advance` and `pressure_advance_smooth_time`; with
-`extruder` set it starts synced to that extruder.
+`extruder` and the pressure advance options; with `extruder` set it
+starts synced to that extruder.
 
 ```
 [manual_stepper my_stepper]

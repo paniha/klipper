@@ -467,12 +467,19 @@ changes the active hotend.
 #### SET_PRESSURE_ADVANCE
 `SET_PRESSURE_ADVANCE [EXTRUDER=<config_name>]
 [ADVANCE=<pressure_advance>]
-[SMOOTH_TIME=<pressure_advance_smooth_time>]`: Set pressure advance
+[SMOOTH_TIME=<pressure_advance_smooth_time>]
+[MODEL=<linear|tanh|recipr|log>] [OFFSET=<nonlinear_offset>]
+[VELOCITY=<linearization_velocity>]
+[TIME_OFFSET=<pressure_advance_time_offset>]`: Set pressure advance
 parameters of an extruder stepper (as defined in an
 [extruder](Config_Reference.md#extruder) or
 [extruder_stepper](Config_Reference.md#extruder_stepper) config section).
 If EXTRUDER is not specified, it defaults to the stepper defined in
-the active hotend.
+the active hotend. With a non-linear MODEL, ADVANCE sets
+linear_advance. Choosing a non-linear MODEL or a non-zero TIME_OFFSET
+switches the extruder the stepper follows to the smoothed extruder
+model until the next restart (see
+[non-linear pressure advance](Pressure_Advance.md#non-linear-pressure-advance)).
 
 #### SET_EXTRUDER_ROTATION_DISTANCE
 `SET_EXTRUDER_ROTATION_DISTANCE EXTRUDER=<config_name>

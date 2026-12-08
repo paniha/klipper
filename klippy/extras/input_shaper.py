@@ -6,7 +6,7 @@
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import collections
 import chelper
-from . import shaper_defs
+from . import extruder_smoother, shaper_defs
 
 SMOOTHER_MAX_DAMPING_RATIO = 0.25
 
@@ -144,6 +144,26 @@ class AxisInputShaper:
         return success
     def is_enabled(self):
         return self.n > 0 or self.sm_t > 0.
+    def get_extruder_smoother(self, error):
+        # Smoother for the extrusion share following this axis, aligned
+        # with the shaped motion: (coeffs, smooth_time, time_offset)
+        shaper_type = self.params.shaper_type
+        damping_ratio = self.params.damping_ratio
+        if self.sm_t:
+            t_offs = shaper_defs.get_smoother_offset(self.sm_C, self.sm_t,
+                                                     normalized=False)
+            C_e, t_sm = extruder_smoother.get_extruder_smoother(
+                    shaper_type, self.sm_t, damping_ratio,
+                    normalize_coeffs=False, error=error)
+            return (C_e, t_sm, t_offs + .5 * (self.sm_t - t_sm))
+        if self.n:
+            A, T = self.A, self.T
+            t_offs = sum([a * t for a, t in zip(A, T)]) / sum(A)
+            C_e, t_sm = extruder_smoother.get_extruder_smoother(
+                    shaper_type, T[-1] - T[0], damping_ratio,
+                    normalize_coeffs=False, error=error)
+            return (C_e, t_sm, t_offs - .5 * t_sm)
+        return None
     def disable_shaping(self):
         if self.saved is None and self.is_enabled():
             self.saved = (self.n, self.A, self.T,
@@ -175,6 +195,9 @@ class InputShaper:
                         AxisInputShaper('z', config)]
         self.input_shaper_stepper_kinematics = []
         self.orig_stepper_kinematics = []
+        # Extruders whose motion follows the X and Y shaping
+        self.extruder_names = config.getlist('enabled_extruders', [])
+        self.extruders = []
         # Register gcode commands
         gcode = self.printer.lookup_object('gcode')
         gcode.register_command("SET_INPUT_SHAPER",
@@ -184,6 +207,15 @@ class InputShaper:
         return self.shapers
     def connect(self):
         self.toolhead = self.printer.lookup_object("toolhead")
+        for name in self.extruder_names:
+            extruder = self.printer.lookup_object(name, None)
+            if extruder is None or not hasattr(extruder,
+                                               'set_shaper_smoothers'):
+                raise self.printer.config_error(
+                        "Invalid extruder '%s' in [input_shaper]"
+                        " enabled_extruders" % (name,))
+            extruder.use_smoothed_model()
+            self.extruders.append(extruder)
         dual_carriage = self.printer.lookup_object('dual_carriage', None)
         if dual_carriage is not None:
             for shaper in self.shapers:
@@ -243,6 +275,17 @@ class InputShaper:
                     continue
                 if not shaper.set_shaper_kinematics(is_sk):
                     failed_shapers.append(shaper)
+        if self.extruders:
+            error = error or self.printer.command_error
+            smoothers = {}
+            for shaper in self.shapers[:2]:
+                if shaper in failed_shapers:
+                    continue
+                smoother = shaper.get_extruder_smoother(error)
+                if smoother is not None:
+                    smoothers[shaper.get_axis()] = smoother
+            for extruder in self.extruders:
+                extruder.set_shaper_smoothers(smoothers)
         motion_queuing = self.printer.lookup_object("motion_queuing")
         motion_queuing.check_step_generation_scan_windows()
         if failed_shapers:

@@ -145,3 +145,69 @@ cornering speeds to their normal values.
   advance setting will result in a very large amount of extruder
   movement during acceleration and deceleration, and no configuration
   setting places a limit on the amount of that movement.
+
+## The smoothed extruder model
+
+Besides the classic pressure advance, Klipper has the smoothed extruder
+model of Dmitry Butyugin's Klipper fork. It is used for an extruder
+when its motion is
+[synchronized with input shaping](Resonance_Compensation.md#synchronizing-the-extruder-with-input-shaping),
+when it (or an extruder stepper synced to it) uses a non-linear
+pressure advance model, or when `pressure_advance_time_offset` is
+set. Otherwise the classic model is used, and the extruder motion is
+exactly as before.
+
+The smoothed model splits the extrusion of each move into shares that
+follow the X, Y, and Z motion, and smooths each share on its own: the X
+and Y shares like the input shaper of that axis (when synchronized),
+otherwise with a smooth (4th order) kernel of
+`pressure_advance_smooth_time`. The pressure advance is then applied to
+the smoothed extrusion velocity. Retractions and other extrude-only
+moves do not get pressure advance, as before. The pressure advance
+value tuned for the classic model is usually a good starting point,
+but re-check it with the test print.
+
+An extruder switches to the smoothed model at startup, or when a
+`SET_PRESSURE_ADVANCE` or `SYNC_EXTRUDER_MOTION` command needs it; the
+switch flushes the queued moves, and the extruder stays in the
+smoothed model until the next restart. All the steppers that follow
+that extruder then use the smoothed model, with their own pressure
+advance settings.
+
+## Non-linear pressure advance
+
+With the classic model, the extra filament pushed in is proportional
+to the extrusion velocity. In practice the pressure in the nozzle often
+builds up faster at low velocities (filament compression, melt
+behavior), so a value that suits fast moves is too low for slow ones.
+The non-linear models add an offset that rises quickly at low
+velocities and levels off above `linearization_velocity`:
+
+```
+[extruder]
+pressure_advance_model: recipr
+linear_advance: 0.025
+nonlinear_offset: 0.03
+linearization_velocity: 1.5
+```
+
+The advance (in mm of filament) at a filament velocity `v` (in mm/s) is
+`linear_advance * v + nonlinear_offset * V * f(v / V)` with
+`V = linearization_velocity` and `f(x)` being `tanh(x)` (`tanh`),
+`x / (1 + x)` (`recipr`) or `log(1 + x)` (`log`). At low velocities it
+behaves like a pressure advance of `linear_advance + nonlinear_offset`;
+well above `V`, the `tanh` and `recipr` offsets level off at
+`nonlinear_offset * V` mm and only `linear_advance` keeps growing with
+the velocity. `recipr` keeps the low and high velocity behavior the
+most independent, which makes it the easiest to tune.
+
+The parameters can be changed at run time, for example
+`SET_PRESSURE_ADVANCE MODEL=recipr ADVANCE=0.025 OFFSET=0.03 VELOCITY=1.5`.
+`nonlinear_offset` has the same unit (seconds) as `pressure_advance`;
+in Kalico it is given in mm of filament instead, so divide a Kalico
+value by `linearization_velocity` to use it here.
+
+`pressure_advance_time_offset` shifts the extruder motion in time
+relative to the toolhead (a positive value makes the extruder move
+earlier). It can compensate a delay between the extruder and the
+nozzle, but it is usually best left at 0.

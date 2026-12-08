@@ -21,7 +21,8 @@ SOURCE_FILES = [
     'itersolve.c', 'trapq.c', 'pollreactor.c', 'msgblock.c', 'trdispatch.c',
     'kin_cartesian.c', 'kin_delta.c', 'kin_deltesian.c', 'kin_polar.c',
     'kin_rotary_delta.c', 'kin_winch.c',
-    'kin_extruder.c', 'kin_shaper.c', 'kin_idex.c', 'integrate.c',
+    'kin_extruder.c', 'kin_extruder_smooth.c', 'kin_shaper.c', 'kin_idex.c',
+    'integrate.c',
 ]
 DEST_LIB = "c_helper.so"
 OTHER_FILES = [
@@ -153,6 +154,26 @@ defs_kin_extruder = """
         , double print_time, double pressure_advance, double smooth_time);
 """
 
+defs_kin_extruder_smooth = """
+    struct pressure_advance_params;
+    struct stepper_kinematics *extruder_smooth_stepper_alloc(void);
+    void extruder_smooth_stepper_free(struct stepper_kinematics *sk);
+    void extruder_smooth_set_pressure_advance(struct stepper_kinematics *sk
+        , double print_time, int n_params, double params[]
+        , double (*func)(double, double, struct pressure_advance_params *)
+        , double time_offset);
+    int extruder_smooth_set_smoothing_params(struct stepper_kinematics *sk
+        , char axis, int n, double a[], double t_sm, double t_offs);
+    double pressure_advance_linear_model_func(double position
+        , double pa_velocity, struct pressure_advance_params *pa_params);
+    double pressure_advance_tanh_model_func(double position
+        , double pa_velocity, struct pressure_advance_params *pa_params);
+    double pressure_advance_recipr_model_func(double position
+        , double pa_velocity, struct pressure_advance_params *pa_params);
+    double pressure_advance_log_model_func(double position
+        , double pa_velocity, struct pressure_advance_params *pa_params);
+"""
+
 defs_kin_shaper = """
     int input_shaper_set_shaper_params(struct stepper_kinematics *sk, char axis
         , int n, double a[], double t[]);
@@ -231,7 +252,7 @@ defs_all = [
     defs_steppersync, defs_itersolve, defs_trapq, defs_trdispatch,
     defs_kin_cartesian, defs_kin_delta,
     defs_kin_deltesian, defs_kin_polar, defs_kin_rotary_delta, defs_kin_winch,
-    defs_kin_extruder, defs_kin_shaper, defs_kin_idex,
+    defs_kin_extruder, defs_kin_extruder_smooth, defs_kin_shaper, defs_kin_idex,
 ]
 
 # Update filenames to an absolute path

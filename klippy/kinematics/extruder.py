@@ -3,8 +3,116 @@
 # Copyright (C) 2016-2025  Kevin O'Connor <kevin@koconnor.net>
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import math, logging
+import copy, math, logging
 import stepper, chelper
+
+######################################################################
+# Pressure advance models
+######################################################################
+
+# The linear model is the classic pressure advance. The non-linear
+# models (from Dmitry Butyugin's Klipper fork) add an offset that rises
+# quickly at low extrusion velocities and levels off above
+# linearization_velocity:
+#   advance(v) = linear_advance * v + nonlinear_offset * V * f(v / V)
+# with V = linearization_velocity and f(x) = tanh(x), x / (1 + x) or
+# log(1 + x). At low velocities the advance is about
+# (linear_advance + nonlinear_offset) * v. They need the smoothed
+# extruder model (see PrinterExtruder).
+class PALinearModel:
+    name = 'linear'
+    def __init__(self, config=None):
+        self.pressure_advance = 0.
+        if config is not None:
+            self.pressure_advance = config.getfloat(
+                    'pressure_advance', 0., minval=0.)
+    def update(self, gcmd):
+        self.pressure_advance = gcmd.get_float(
+                'ADVANCE', self.pressure_advance, minval=0.)
+    def enabled(self):
+        return self.pressure_advance > 0.
+    def get_pa_params(self):
+        return (self.pressure_advance,)
+    def get_status(self):
+        return {'pressure_advance': self.pressure_advance}
+    def get_msg(self):
+        return 'pressure_advance: %.6f' % (self.pressure_advance,)
+    def get_func(self):
+        ffi_main, ffi_lib = chelper.get_ffi()
+        return ffi_lib.pressure_advance_linear_model_func
+
+class PANonLinearModel:
+    name = None
+    def __init__(self, config=None):
+        self.linear_advance = self.nonlinear_offset = 0.
+        self.linearization_velocity = 0.
+        if config is None:
+            return
+        self.linear_advance = config.getfloat('linear_advance', 0., minval=0.)
+        self.nonlinear_offset = config.getfloat('nonlinear_offset', 0.,
+                                                minval=0.)
+        if self.nonlinear_offset:
+            self.linearization_velocity = config.getfloat(
+                    'linearization_velocity', above=0.)
+        else:
+            self.linearization_velocity = config.getfloat(
+                    'linearization_velocity', 0., minval=0.)
+    def update(self, gcmd):
+        linear_advance = gcmd.get_float('ADVANCE', self.linear_advance,
+                                        minval=0.)
+        nonlinear_offset = gcmd.get_float('OFFSET', self.nonlinear_offset,
+                                          minval=0.)
+        linearization_velocity = gcmd.get_float(
+                'VELOCITY', self.linearization_velocity, minval=0.)
+        if nonlinear_offset and linearization_velocity <= 0.:
+            raise gcmd.error('VELOCITY must be set to a positive value '
+                             'when OFFSET is non-zero')
+        self.linear_advance = linear_advance
+        self.nonlinear_offset = nonlinear_offset
+        self.linearization_velocity = linearization_velocity
+    def enabled(self):
+        return self.linear_advance > 0. or self.nonlinear_offset > 0.
+    def get_pa_params(self):
+        # The order must match struct pressure_advance_params in
+        # kin_extruder_smooth.c
+        return (self.linear_advance,
+                self.nonlinear_offset * self.linearization_velocity,
+                self.linearization_velocity)
+    def get_status(self):
+        return {'pressure_advance': self.linear_advance,
+                'linear_advance': self.linear_advance,
+                'nonlinear_offset': self.nonlinear_offset,
+                'linearization_velocity': self.linearization_velocity}
+    def get_msg(self):
+        return ('linear_advance: %.6f\n'
+                'nonlinear_offset: %.6f\n'
+                'linearization_velocity: %.6f' % (
+                    self.linear_advance, self.nonlinear_offset,
+                    self.linearization_velocity))
+    def get_func(self):
+        ffi_main, ffi_lib = chelper.get_ffi()
+        return getattr(ffi_lib, 'pressure_advance_%s_model_func' % (
+            self.name,))
+
+class PATanhModel(PANonLinearModel):
+    name = 'tanh'
+
+class PAReciprModel(PANonLinearModel):
+    name = 'recipr'
+
+class PALogModel(PANonLinearModel):
+    name = 'log'
+
+PA_MODELS = {m.name: m for m in [PALinearModel, PATanhModel, PAReciprModel,
+                                 PALogModel]}
+
+# A 4-th order smoothing function that goes to 0 together with its
+# derivative at the ends of the smoothing interval
+PA_SMOOTHER_COEFFS = [15./8., 0., -15., 0., 30.]
+
+######################################################################
+# Extruder steppers
+######################################################################
 
 # Extruder motion for a stepper.  With 'aux_stepper' set (a
 # manual_stepper), the stepper is shared: it moves on its own until
@@ -14,9 +122,18 @@ class ExtruderStepper:
         self.printer = config.get_printer()
         self.name = config.get_name().split()[-1]
         self.pressure_advance = self.pressure_advance_smooth_time = 0.
-        self.config_pa = config.getfloat('pressure_advance', 0., minval=0.)
+        self.pa_model = config.getchoice('pressure_advance_model', PA_MODELS,
+                                         'linear')(config)
         self.config_smooth_time = config.getfloat(
                 'pressure_advance_smooth_time', 0.040, above=0., maxval=.200)
+        self.time_offset = config.getfloat(
+                'pressure_advance_time_offset', 0., minval=-0.2, maxval=0.2)
+        # Smoothing time of the smoothed extruder model
+        self.smooth_time = self.config_smooth_time
+        self.connected = False
+        # The extruder whose motion the stepper follows, if any
+        self.extruder = None
+        self.sk_smooth = None
         # Setup stepper
         if mcu_stepper is None:
             mcu_stepper = stepper.PrinterStepper(config)
@@ -49,11 +166,23 @@ class ExtruderStepper:
                                    self.name, self.cmd_SET_E_ROTATION_DISTANCE,
                                    desc=self.cmd_SET_E_ROTATION_DISTANCE_help)
     def _handle_connect(self):
-        self._set_pressure_advance(self.config_pa, self.config_smooth_time)
+        self.connected = True
+        if self.extruder is not None and self.extruder.smoothed:
+            self._apply_smoothed(flush=True)
+        elif not self.needs_smoothed_model():
+            self._set_pressure_advance(self.pa_model.pressure_advance,
+                                       self.config_smooth_time)
     def get_status(self, eventtime):
-        return {'pressure_advance': self.pressure_advance,
-                'smooth_time': self.pressure_advance_smooth_time,
-                'motion_queue': self.motion_queue}
+        sts = {'pressure_advance': self.pressure_advance,
+               'smooth_time': self.pressure_advance_smooth_time,
+               'motion_queue': self.motion_queue}
+        if self.pa_model.name != 'linear' or self.sk_smooth is not None:
+            sts.update(self.pa_model.get_status())
+            sts['pressure_advance_model'] = self.pa_model.name
+            sts['time_offset'] = self.time_offset
+        return sts
+    def needs_smoothed_model(self):
+        return self.pa_model.name != 'linear' or bool(self.time_offset)
     def find_past_position(self, print_time):
         mcu_pos = self.stepper.get_past_mcu_position(print_time)
         return self.stepper.mcu_to_commanded_position(mcu_pos)
@@ -62,6 +191,9 @@ class ExtruderStepper:
         toolhead.flush_step_generation()
         motion_queuing = self.printer.lookup_object('motion_queuing')
         if not extruder_name:
+            if self.extruder is not None:
+                self.extruder.note_stepper_unsync(self)
+                self.extruder = None
             if self.aux_stepper is not None:
                 # Return to the stepper's own motion
                 self.aux_stepper.note_extruder_unsync()
@@ -74,14 +206,79 @@ class ExtruderStepper:
         if extruder is None or not isinstance(extruder, PrinterExtruder):
             raise self.printer.command_error("'%s' is not a valid extruder."
                                              % (extruder_name,))
+        if self.needs_smoothed_model():
+            extruder.use_smoothed_model()
         if self.aux_stepper is not None:
             self.aux_stepper.note_extruder_sync(extruder.last_position)
+        if self.extruder is not None and self.extruder is not extruder:
+            self.extruder.note_stepper_unsync(self)
+        self.extruder = extruder
+        self.motion_queue = extruder_name
+        extruder.note_stepper_sync(self)
+        motion_queuing.check_step_generation_scan_windows()
+    # Callback from PrinterExtruder: follow its motion queue (on sync,
+    # and when the extruder switches to the smoothed model)
+    def follow_extruder(self, extruder):
+        if not extruder.smoothed:
             if self.stepper.get_stepper_kinematics() is not self.sk_extruder:
                 self.stepper.set_stepper_kinematics(self.sk_extruder)
-        self.stepper.set_position([extruder.last_position, 0., 0.])
+            self.stepper.set_position([extruder.last_position, 0., 0.])
+            self.stepper.set_trapq(extruder.get_trapq())
+            return
+        if self.sk_smooth is None:
+            ffi_main, ffi_lib = chelper.get_ffi()
+            self.sk_smooth = ffi_main.gc(
+                    ffi_lib.extruder_smooth_stepper_alloc(),
+                    ffi_lib.extruder_smooth_stepper_free)
+        if self.stepper.get_stepper_kinematics() is not self.sk_smooth:
+            self.stepper.set_stepper_kinematics(self.sk_smooth)
+        self.stepper.set_position(extruder.e_shares)
         self.stepper.set_trapq(extruder.get_trapq())
-        self.motion_queue = extruder_name
+        if self.connected:
+            self._apply_smoothed()
+    # Smoothed extruder model (see PrinterExtruder)
+    def _get_axis_smoother(self, axis):
+        if axis != 'z':
+            smoother = self.extruder.get_shaper_smoother(axis)
+            if smoother is not None:
+                return smoother
+        if self.pa_model.enabled():
+            return (PA_SMOOTHER_COEFFS, self.smooth_time, 0.)
+        return ([1.], 0., 0.)
+    def _apply_smoothed(self, flush=False):
+        # Changing the smoothing needs a full kinematic flush
+        toolhead = self.printer.lookup_object('toolhead')
+        motion_queuing = self.printer.lookup_object('motion_queuing')
+        if flush:
+            toolhead.flush_step_generation()
+        ffi_main, ffi_lib = chelper.get_ffi()
+        for axis in 'xyz':
+            C, t_sm, t_offs = self._get_axis_smoother(axis)
+            if ffi_lib.extruder_smooth_set_smoothing_params(
+                    self.sk_smooth, axis.encode(), len(C), C, t_sm,
+                    t_offs) != 0:
+                raise self.printer.command_error(
+                    "Unable to configure the %s smoothing of extruder '%s'"
+                    % (axis, self.name))
+        self._queue_smoothed_pa()
         motion_queuing.check_step_generation_scan_windows()
+        self.pressure_advance = self.pa_model.get_pa_params()[0]
+        self.pressure_advance_smooth_time = self.smooth_time
+    def _queue_smoothed_pa(self):
+        toolhead = self.printer.lookup_object('toolhead')
+        ffi_main, ffi_lib = chelper.get_ffi()
+        espa = ffi_lib.extruder_smooth_set_pressure_advance
+        sk = self.sk_smooth
+        pa_params = self.pa_model.get_pa_params()
+        func = self.pa_model.get_func()
+        time_offset = self.time_offset
+        toolhead.register_lookahead_callback(
+                lambda print_time: espa(sk, print_time, len(pa_params),
+                                        pa_params, func, time_offset))
+    def update_smoothing(self):
+        # Called (after a flush) when the input shaper changes
+        if self.connected and self.sk_smooth is not None:
+            self._apply_smoothed()
     def _set_pressure_advance(self, pressure_advance, smooth_time):
         old_smooth_time = self.pressure_advance_smooth_time
         if not self.pressure_advance:
@@ -114,15 +311,70 @@ class ExtruderStepper:
             raise gcmd.error("Unable to infer active extruder stepper")
         extruder.extruder_stepper.cmd_SET_PRESSURE_ADVANCE(gcmd)
     def cmd_SET_PRESSURE_ADVANCE(self, gcmd):
-        pressure_advance = gcmd.get_float('ADVANCE', self.pressure_advance,
-                                          minval=0.)
-        smooth_time = gcmd.get_float('SMOOTH_TIME',
-                                     self.pressure_advance_smooth_time,
+        model_name = gcmd.get('MODEL', self.pa_model.name).lower()
+        if model_name not in PA_MODELS:
+            raise gcmd.error("Invalid MODEL='%s' (choose from %s)"
+                             % (model_name, ', '.join(PA_MODELS)))
+        time_offset = gcmd.get_float('TIME_OFFSET', self.time_offset,
+                                     minval=-0.2, maxval=0.2)
+        smoothed = self.extruder is not None and self.extruder.smoothed
+        if not smoothed and model_name == 'linear' and not time_offset:
+            # Classic pressure advance
+            pressure_advance = gcmd.get_float(
+                    'ADVANCE', self.pressure_advance, minval=0.)
+            smooth_time = gcmd.get_float('SMOOTH_TIME',
+                                         self.pressure_advance_smooth_time,
+                                         minval=0., maxval=.200)
+            self._set_pressure_advance(pressure_advance, smooth_time)
+            self.pa_model = PALinearModel()
+            self.pa_model.pressure_advance = pressure_advance
+            self.smooth_time = smooth_time
+            self.time_offset = 0.
+            msg = ("pressure_advance: %.6f\n"
+                   "pressure_advance_smooth_time: %.6f"
+                   % (pressure_advance, smooth_time))
+            self.printer.set_rollover_info(self.name,
+                                           "%s: %s" % (self.name, msg))
+            gcmd.respond_info(msg, log=False)
+            return
+        pa_model = self.pa_model
+        if model_name != pa_model.name:
+            # Start the new model from the current parameters
+            old_model = pa_model
+            pa_model = PA_MODELS[model_name]()
+            if old_model.name == 'linear':
+                pa_model.linear_advance = old_model.pressure_advance
+            elif model_name == 'linear':
+                pa_model.pressure_advance = old_model.linear_advance
+            else:
+                pa_model.linear_advance = old_model.linear_advance
+                pa_model.nonlinear_offset = old_model.nonlinear_offset
+                pa_model.linearization_velocity = (
+                    old_model.linearization_velocity)
+        else:
+            pa_model = copy.copy(pa_model)
+        pa_model.update(gcmd)
+        smooth_time = gcmd.get_float('SMOOTH_TIME', self.smooth_time,
                                      minval=0., maxval=.200)
-        self._set_pressure_advance(pressure_advance, smooth_time)
-        msg = ("pressure_advance: %.6f\n"
-               "pressure_advance_smooth_time: %.6f"
-               % (pressure_advance, smooth_time))
+        if self.extruder is not None and not self.extruder.smoothed:
+            self.extruder.use_smoothed_model()
+        flush = (smooth_time != self.smooth_time
+                 or time_offset != self.time_offset
+                 or pa_model.enabled() != self.pa_model.enabled())
+        self.pa_model = pa_model
+        self.smooth_time = smooth_time
+        self.time_offset = time_offset
+        if self.extruder is not None and self.connected:
+            if flush:
+                self._apply_smoothed(flush=True)
+            else:
+                self._queue_smoothed_pa()
+                self.pressure_advance = pa_model.get_pa_params()[0]
+        msg = ("pressure_advance_model: %s\n%s\n"
+               "pressure_advance_smooth_time: %.6f\n"
+               "pressure_advance_time_offset: %.6f"
+               % (pa_model.name, pa_model.get_msg(), smooth_time,
+                  time_offset))
         self.printer.set_rollover_info(self.name, "%s: %s" % (self.name, msg))
         gcmd.respond_info(msg, log=False)
     cmd_SET_E_ROTATION_DISTANCE_help = "Set extruder rotation distance"
@@ -161,6 +413,15 @@ class PrinterExtruder:
         self.printer = config.get_printer()
         self.name = config.get_name()
         self.last_position = 0.
+        # Motion model of the extruder trapq: the classic model queues the
+        # extruder position in x; the smoothed model (for input shaper
+        # sync and non-linear pressure advance) queues the extrusion split
+        # into shares following the X, Y, and Z motion
+        self.smoothed = False
+        self.e_shares = None
+        self.moves_queued = False
+        self.synced_steppers = []
+        self.shaper_smoothers = {}
         # Setup hotend heater
         pheaters = self.printer.load_object(config, 'heaters')
         gcode_id = 'T%d' % (extruder_num,)
@@ -199,6 +460,10 @@ class PrinterExtruder:
             or config.get('rotation_distance', None) is not None):
             self.extruder_stepper = ExtruderStepper(config)
             self.extruder_stepper.stepper.set_trapq(self.trapq)
+            self.extruder_stepper.extruder = self
+            self.synced_steppers.append(self.extruder_stepper)
+            if self.extruder_stepper.needs_smoothed_model():
+                self.use_smoothed_model()
         # Register commands
         gcode = self.printer.lookup_object('gcode')
         if self.name == 'extruder':
@@ -208,6 +473,42 @@ class PrinterExtruder:
         gcode.register_mux_command("ACTIVATE_EXTRUDER", "EXTRUDER",
                                    self.name, self.cmd_ACTIVATE_EXTRUDER,
                                    desc=self.cmd_ACTIVATE_EXTRUDER_help)
+    # Steppers following this extruder
+    def note_stepper_sync(self, extruder_stepper):
+        if extruder_stepper not in self.synced_steppers:
+            self.synced_steppers.append(extruder_stepper)
+        extruder_stepper.follow_extruder(self)
+    def note_stepper_unsync(self, extruder_stepper):
+        if extruder_stepper in self.synced_steppers:
+            self.synced_steppers.remove(extruder_stepper)
+    def use_smoothed_model(self):
+        if self.smoothed:
+            return
+        if self.moves_queued:
+            # Drop the queued moves of the classic layout
+            toolhead = self.printer.lookup_object('toolhead')
+            toolhead.flush_step_generation()
+            self.motion_queuing.wipe_trapq(self.trapq)
+        logging.info("Extruder '%s' uses the smoothed extruder model",
+                     self.name)
+        self.smoothed = True
+        self.e_shares = [0., 0., self.last_position]
+        for es in self.synced_steppers:
+            es.follow_extruder(self)
+        if self.moves_queued:
+            self.motion_queuing.check_step_generation_scan_windows()
+    # Extruder smoothers for the input shaper of the X and Y axes, as
+    # {axis: (coeffs, smooth_time, time_offset)} (the caller must flush
+    # step generation first)
+    def set_shaper_smoothers(self, smoothers):
+        self.use_smoothed_model()
+        if smoothers == self.shaper_smoothers:
+            return
+        self.shaper_smoothers = dict(smoothers)
+        for es in self.synced_steppers:
+            es.update_smoothing()
+    def get_shaper_smoother(self, axis):
+        return self.shaper_smoothers.get(axis)
     def get_status(self, eventtime):
         sts = self.heater.get_status(eventtime)
         sts['can_extrude'] = self.heater.can_extrude
@@ -258,6 +559,10 @@ class PrinterExtruder:
             return (self.instant_corner_v / abs(diff_r))**2
         return move.max_cruise_v2
     def process_move(self, print_time, move, ea_index):
+        self.moves_queued = True
+        if self.smoothed:
+            self._process_smoothed_move(print_time, move, ea_index)
+            return
         axis_r = move.axes_r[ea_index]
         accel = move.accel * axis_r
         start_v = move.start_v * axis_r
@@ -271,6 +576,28 @@ class PrinterExtruder:
                           move.start_pos[ea_index], 0., 0.,
                           1., can_pressure_advance, 0.,
                           start_v, cruise_v, accel)
+        self.last_position = move.end_pos[ea_index]
+    def _process_smoothed_move(self, print_time, move, ea_index):
+        axis_r = move.axes_r[ea_index]
+        abs_axis_r = abs(axis_r)
+        accel = move.accel * abs_axis_r
+        start_v = move.start_v * abs_axis_r
+        cruise_v = move.cruise_v * abs_axis_r
+        if move.is_kinematic_move:
+            # Extrusion shares following the X, Y, and Z motion
+            extr_r = [math.copysign(r * r, axis_r) for r in move.axes_r[:3]]
+        else:
+            # Extrude-only move, does not get pressure advance
+            extr_r = [0., 0., axis_r]
+        pos = self.e_shares
+        self.trapq_append(self.trapq, print_time,
+                          move.accel_t, move.cruise_t, move.decel_t,
+                          pos[0], pos[1], pos[2],
+                          extr_r[0], extr_r[1], extr_r[2],
+                          start_v, cruise_v, accel)
+        extr_d = abs(move.axes_d[ea_index])
+        for i in range(3):
+            pos[i] += extr_d * extr_r[i]
         self.last_position = move.end_pos[ea_index]
     def find_past_position(self, print_time):
         if self.extruder_stepper is None:
