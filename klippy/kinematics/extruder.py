@@ -149,6 +149,17 @@ class ExtruderStepper:
         self.printer.register_event_handler("klippy:connect",
                                             self._handle_connect)
         gcode = self.printer.lookup_object('gcode')
+        try:
+            self._register_commands(gcode)
+        except self.printer.config_error:
+            # Extruders, extruder steppers and single-stepper manual
+            # steppers all register these commands under their name
+            raise config.error(
+                "The name '%s' is used by more than one of the [extruder],"
+                " [extruder_stepper] and [manual_stepper] sections. These"
+                " can all be synced to an extruder, so their names must"
+                " differ." % (self.name,))
+    def _register_commands(self, gcode):
         if self.name == 'extruder':
             gcode.register_mux_command("SET_PRESSURE_ADVANCE", "EXTRUDER", None,
                                        self.cmd_default_SET_PRESSURE_ADVANCE,
