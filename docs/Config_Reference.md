@@ -1005,6 +1005,22 @@ filament_diameter:
 #   relative to the toolhead motion; a positive value makes the
 #   extruder move earlier. A non-zero value switches the extruder to
 #   the smoothed extruder model. The default is 0.
+#flow_multipliers:
+#   A comma separated list of volumetric flow (in mm^3/s) and
+#   extrusion multiplier pairs, for example: 1:0.94, 8:1.0, 20:1.12.
+#   Each printing move (a move with both toolhead motion and
+#   extrusion) is extruded with the multiplier for the average
+#   volumetric flow it asks for, interpolated linearly between the
+#   points and held at the first or last point beyond them. Use this
+#   for an extruder whose output per motor turn changes with speed,
+#   such as the screw of a pellet extruder. Extrude-only moves, such
+#   as retractions and the moves that undo them, are not changed, so
+#   that they still cancel out. The multipliers also apply to
+#   extruder steppers synced to this extruder. To measure them,
+#   extrude a known length at several speeds (for example with
+#   "G1 E50 F<speed>"), weigh each result, and use the expected weight
+#   divided by the measured weight at each flow. The default is to
+#   not change the extrusion.
 #
 # The remaining variables describe the extruder heater.
 heater_pin:

@@ -224,7 +224,7 @@ class ExtruderStepper:
         if self.needs_smoothed_model():
             extruder.use_smoothed_model()
         if self.aux_stepper is not None:
-            self.aux_stepper.note_extruder_sync(extruder.last_position)
+            self.aux_stepper.note_extruder_sync(extruder.get_motor_position())
         if self.extruder is not None and self.extruder is not extruder:
             self.extruder.note_stepper_unsync(self)
         self.extruder = extruder
@@ -237,7 +237,7 @@ class ExtruderStepper:
         if not extruder.smoothed:
             if self.stepper.get_stepper_kinematics() is not self.sk_extruder:
                 self.stepper.set_stepper_kinematics(self.sk_extruder)
-            self.stepper.set_position([extruder.last_position, 0., 0.])
+            self.stepper.set_position([extruder.get_motor_position(), 0., 0.])
             self.stepper.set_trapq(extruder.get_trapq())
             return
         if self.sk_smooth is None:
@@ -422,6 +422,42 @@ class ExtruderStepper:
         gcmd.respond_info("Extruder '%s' now syncing with '%s'"
                           % (self.name, ename))
 
+# Extrusion multiplier as a function of the volumetric flow (mm^3/s)
+# that a printing move asks for, from "flow:multiplier" points
+class FlowMultipliers:
+    def __init__(self, text):
+        self.points = []
+        for item in text.replace('\n', ',').split(','):
+            item = item.strip()
+            if not item:
+                continue
+            parts = item.split(':')
+            if len(parts) != 2:
+                raise ValueError("'%s' is not a flow:multiplier pair"
+                                 % (item,))
+            flow, mult = float(parts[0]), float(parts[1])
+            if flow < 0. or not .1 <= mult <= 10.:
+                raise ValueError("'%s': the flow must not be negative and"
+                                 " the multiplier must be from 0.1 to 10"
+                                 % (item,))
+            self.points.append((flow, mult))
+        self.points.sort()
+        for (f1, m1), (f2, m2) in zip(self.points, self.points[1:]):
+            if f1 == f2:
+                raise ValueError("flow %g is given twice" % (f1,))
+    def __bool__(self):
+        return bool(self.points)
+    def get_text(self):
+        return ", ".join(["%g:%g" % p for p in self.points])
+    def lookup(self, flow):
+        points = self.points
+        if flow <= points[0][0]:
+            return points[0][1]
+        for (f1, m1), (f2, m2) in zip(points, points[1:]):
+            if flow <= f2:
+                return m1 + (m2 - m1) * (flow - f1) / (f2 - f1)
+        return points[-1][1]
+
 # Tracking for hotend heater, extrusion motion queue, and extruder stepper
 class PrinterExtruder:
     def __init__(self, config, extruder_num):
@@ -464,6 +500,16 @@ class PrinterExtruder:
             'max_extrude_only_distance', 50., minval=0.)
         self.instant_corner_v = config.getfloat(
             'instantaneous_corner_velocity', 1., minval=0.)
+        # Flow dependent extrusion multiplier (the extruder motor then
+        # runs ahead of or behind the G-Code position by motor_offset)
+        try:
+            self.flow_multipliers = FlowMultipliers(
+                config.get('flow_multipliers', ''))
+        except ValueError as e:
+            raise config.error("Option 'flow_multipliers' in section '%s':"
+                               " %s" % (self.name, str(e)))
+        self.flow_multiplier = 1.
+        self.motor_offset = 0.
         # Setup extruder trapq (trapezoidal motion queue)
         self.motion_queuing = self.printer.load_object(config, 'motion_queuing')
         self.trapq = self.motion_queuing.allocate_trapq()
@@ -488,6 +534,17 @@ class PrinterExtruder:
         gcode.register_mux_command("ACTIVATE_EXTRUDER", "EXTRUDER",
                                    self.name, self.cmd_ACTIVATE_EXTRUDER,
                                    desc=self.cmd_ACTIVATE_EXTRUDER_help)
+        gcode.register_mux_command("SET_FLOW_MULTIPLIERS", "EXTRUDER",
+                                   self.name, self.cmd_SET_FLOW_MULTIPLIERS,
+                                   desc=self.cmd_SET_FLOW_MULTIPLIERS_help)
+        if self.name == 'extruder':
+            gcode.register_mux_command("SET_FLOW_MULTIPLIERS", "EXTRUDER",
+                                       None,
+                                       self.cmd_default_SET_FLOW_MULTIPLIERS)
+    # Position of the extruder motion queue: the G-Code position plus the
+    # effect of the flow multipliers
+    def get_motor_position(self):
+        return self.last_position + self.motor_offset
     # Steppers following this extruder
     def note_stepper_sync(self, extruder_stepper):
         if extruder_stepper not in self.synced_steppers:
@@ -507,7 +564,7 @@ class PrinterExtruder:
         logging.info("Extruder '%s' uses the smoothed extruder model",
                      self.name)
         self.smoothed = True
-        self.e_shares = [0., 0., self.last_position]
+        self.e_shares = [0., 0., self.get_motor_position()]
         for es in self.synced_steppers:
             es.follow_extruder(self)
         if self.moves_queued:
@@ -527,6 +584,8 @@ class PrinterExtruder:
     def get_status(self, eventtime):
         sts = self.heater.get_status(eventtime)
         sts['can_extrude'] = self.heater.can_extrude
+        if self.flow_multipliers:
+            sts['flow_multiplier'] = self.flow_multiplier
         if self.extruder_stepper is not None:
             sts.update(self.extruder_stepper.get_status(eventtime))
         return sts
@@ -573,12 +632,27 @@ class PrinterExtruder:
         if diff_r:
             return (self.instant_corner_v / abs(diff_r))**2
         return move.max_cruise_v2
+    def _calc_flow_multiplier(self, move, ea_index):
+        # Printing moves get the multiplier for the average volumetric
+        # flow they ask for; extrude-only moves (such as retractions and
+        # their unretractions) keep their length, so that they cancel out
+        axis_d = move.axes_d[ea_index]
+        if (not self.flow_multipliers or axis_d <= 0.
+                or not move.is_kinematic_move):
+            return 1.
+        move_t = move.accel_t + move.cruise_t + move.decel_t
+        flow = axis_d * self.filament_area / move_t
+        self.flow_multiplier = mult = self.flow_multipliers.lookup(flow)
+        self.motor_offset += axis_d * (mult - 1.)
+        return mult
     def process_move(self, print_time, move, ea_index):
         self.moves_queued = True
+        start_pos = self.get_motor_position()
+        mult = self._calc_flow_multiplier(move, ea_index)
         if self.smoothed:
-            self._process_smoothed_move(print_time, move, ea_index)
+            self._process_smoothed_move(print_time, move, ea_index, mult)
             return
-        axis_r = move.axes_r[ea_index]
+        axis_r = move.axes_r[ea_index] * mult
         accel = move.accel * axis_r
         start_v = move.start_v * axis_r
         cruise_v = move.cruise_v * axis_r
@@ -588,12 +662,12 @@ class PrinterExtruder:
         # Queue movement (x is extruder movement, y is pressure advance flag)
         self.trapq_append(self.trapq, print_time,
                           move.accel_t, move.cruise_t, move.decel_t,
-                          move.start_pos[ea_index], 0., 0.,
+                          start_pos, 0., 0.,
                           1., can_pressure_advance, 0.,
                           start_v, cruise_v, accel)
         self.last_position = move.end_pos[ea_index]
-    def _process_smoothed_move(self, print_time, move, ea_index):
-        axis_r = move.axes_r[ea_index]
+    def _process_smoothed_move(self, print_time, move, ea_index, mult=1.):
+        axis_r = move.axes_r[ea_index] * mult
         abs_axis_r = abs(axis_r)
         accel = move.accel * abs_axis_r
         start_v = move.start_v * abs_axis_r
@@ -610,7 +684,7 @@ class PrinterExtruder:
                           pos[0], pos[1], pos[2],
                           extr_r[0], extr_r[1], extr_r[2],
                           start_v, cruise_v, accel)
-        extr_d = abs(move.axes_d[ea_index])
+        extr_d = abs(move.axes_d[ea_index]) * mult
         for i in range(3):
             pos[i] += extr_d * extr_r[i]
         self.last_position = move.end_pos[ea_index]
@@ -639,6 +713,28 @@ class PrinterExtruder:
         # Set Extruder Temperature and Wait
         self.cmd_M104(gcmd, wait=True)
     cmd_ACTIVATE_EXTRUDER_help = "Change the active extruder"
+    def cmd_default_SET_FLOW_MULTIPLIERS(self, gcmd):
+        extruder = self.printer.lookup_object('toolhead').get_extruder()
+        if not isinstance(extruder, PrinterExtruder):
+            raise gcmd.error("Active extruder does not have a stepper")
+        extruder.cmd_SET_FLOW_MULTIPLIERS(gcmd)
+    cmd_SET_FLOW_MULTIPLIERS_help = (
+        "Set the flow dependent extrusion multipliers of an extruder")
+    def cmd_SET_FLOW_MULTIPLIERS(self, gcmd):
+        text = gcmd.get('MULTIPLIERS', None)
+        if text is not None:
+            try:
+                multipliers = FlowMultipliers(text)
+            except ValueError as e:
+                raise gcmd.error(str(e))
+            # Moves already processed keep their multiplier
+            self.flow_multipliers = multipliers
+            self.flow_multiplier = 1.
+        if not self.flow_multipliers:
+            gcmd.respond_info("%s: no flow multipliers" % (self.name,))
+            return
+        gcmd.respond_info("%s: flow multipliers (mm^3/s:multiplier) %s"
+                          % (self.name, self.flow_multipliers.get_text()))
     def cmd_ACTIVATE_EXTRUDER(self, gcmd):
         toolhead = self.printer.lookup_object('toolhead')
         if toolhead.get_extruder() is self:

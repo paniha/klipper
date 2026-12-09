@@ -464,6 +464,16 @@ The following commands are available if an
 [extruder](Config_Reference.md#extruder) config sections, this command
 changes the active hotend.
 
+#### SET_FLOW_MULTIPLIERS
+`SET_FLOW_MULTIPLIERS [EXTRUDER=<config_name>]
+[MULTIPLIERS=<flow>:<multiplier>[,<flow>:<multiplier>...]]`: Set the
+flow dependent extrusion multipliers of an extruder (see the
+`flow_multipliers` option of the
+[extruder config section](Config_Reference.md#extruder)). An empty
+MULTIPLIERS turns them off. Without MULTIPLIERS, reports the current
+multipliers. The default EXTRUDER is the active extruder. Moves that
+were already processed keep their multiplier.
+
 #### SET_PRESSURE_ADVANCE
 `SET_PRESSURE_ADVANCE [EXTRUDER=<config_name>]
 [ADVANCE=<pressure_advance>]

@@ -272,6 +272,8 @@ The following information is available for heater objects such as
   1.0) associated with the heater.
 - `can_extrude`: If extruder can extrude (defined by `min_extrude_temp`),
   available only for [extruder](Config_Reference.md#extruder)
+- `flow_multiplier`: The multiplier of the last printing move, when
+  the extruder has `flow_multipliers`.
 
 ## heater_group
 
