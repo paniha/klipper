@@ -399,6 +399,8 @@ The following may also be useful:
   | `force_move.calc_move_time` | `aux_motion.calc_move_time` |
   | `heaters.AMBIENT_TEMP`, `heaters.PID_PARAM_BASE` | `control.AMBIENT_TEMP`, `control.PID_PARAM_BASE` |
   | `kinematics.cartesian`, `kinematics.corexy`, `kinematics.corexz`, `kinematics.hybrid_corexy`, `kinematics.hybrid_corexz` | `kinematics.cartesian_presets` |
+  | `Kp`, `Ki`, `Kd`, `temp_integ_max` of `heaters.ControlPID` | the same names on its `pid` member |
+  | `max_delta` of `heaters.ControlBangBang` | `max_delta` on its `hysteresis` member |
 
 ## Adding new kinematics
 

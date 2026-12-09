@@ -164,6 +164,22 @@ class Heater:
         pheaters.set_temperature(self, temp)
 
 
+# The control parameters moved to control.Hysteresis and control.PID.
+# Serve the old attribute names (read and write) for out-of-tree code.
+def _moved_attr(cls_name, member, name):
+    def note():
+        configfile.deprecated_names.note(
+            "heaters.%s.%s" % (cls_name, name),
+            "heaters.%s.%s.%s" % (cls_name, member, name))
+    def fget(self):
+        note()
+        return getattr(getattr(self, member), name)
+    def fset(self, value):
+        note()
+        setattr(getattr(self, member), name, value)
+    return property(fget, fset)
+
+
 ######################################################################
 # Bang-bang control algo
 ######################################################################
@@ -180,6 +196,7 @@ class ControlBangBang:
             self.heater.set_pwm(read_time, 0.)
     def check_busy(self, eventtime, smoothed_temp, target_temp):
         return self.hysteresis.check_busy(smoothed_temp, target_temp)
+    max_delta = _moved_attr('ControlBangBang', 'hysteresis', 'max_delta')
 
 
 ######################################################################
@@ -198,6 +215,10 @@ class ControlPID:
         self.heater.set_pwm(read_time, pwm)
     def check_busy(self, eventtime, smoothed_temp, target_temp):
         return self.pid.check_busy(smoothed_temp, target_temp)
+    Kp = _moved_attr('ControlPID', 'pid', 'Kp')
+    Ki = _moved_attr('ControlPID', 'pid', 'Ki')
+    Kd = _moved_attr('ControlPID', 'pid', 'Kd')
+    temp_integ_max = _moved_attr('ControlPID', 'pid', 'temp_integ_max')
 
 
 ######################################################################
