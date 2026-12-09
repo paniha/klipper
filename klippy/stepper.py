@@ -245,6 +245,15 @@ class MCU_stepper:
             # The host stall rescue must not step a motor before the host
             # has enabled it
             motion_queuing.register_guard_limit(self._find_first_activity)
+    def remove_active_callback(self, cb):
+        if cb not in self._active_callbacks:
+            return
+        self._active_callbacks.remove(cb)
+        if not self._active_callbacks:
+            printer = self._mcu.get_printer()
+            motion_queuing = printer.lookup_object('motion_queuing')
+            motion_queuing.unregister_flush_callback(self._check_active)
+            motion_queuing.unregister_guard_limit(self._find_first_activity)
     def _find_first_activity(self, need_step_gen_time):
         return self._itersolve_check_active(self._stepper_kinematics,
                                             need_step_gen_time)

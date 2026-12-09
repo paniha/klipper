@@ -57,6 +57,9 @@ class EnableTracking:
                 cb(print_time, True)
             self.enable.set_enable(print_time)
             self.is_enabled = True
+            # Already enabled (such as by SET_STEPPER_ENABLE): no need to
+            # wait for the stepper's first move
+            self.stepper.remove_active_callback(self.motor_enable)
     def motor_disable(self, print_time):
         if self.is_enabled:
             # Enable stepper on future stepper movement
