@@ -187,6 +187,10 @@ class ExtruderStepper:
         mcu_pos = self.stepper.get_past_mcu_position(print_time)
         return self.stepper.mcu_to_commanded_position(mcu_pos)
     def sync_to_extruder(self, extruder_name):
+        if (not extruder_name and self.extruder is None
+                and self.motion_queue is None):
+            # Already following no extruder
+            return
         toolhead = self.printer.lookup_object('toolhead')
         toolhead.flush_step_generation()
         motion_queuing = self.printer.lookup_object('motion_queuing')
