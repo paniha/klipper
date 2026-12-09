@@ -23,8 +23,11 @@ class PrintStats:
     def _update_filament_usage(self, eventtime):
         gc_status = self.gcode_move.get_status(eventtime)
         cur_epos = gc_status['position'].e
-        self.filament_used += (cur_epos - self.last_epos) \
-            / gc_status['extrude_factor']
+        # The toolhead position includes the M221 factor and any filament
+        # width sensor compensation; report the filament the G-Code asked for
+        extrude_factor = (gc_status['extrude_factor']
+                          * gc_status.get('flow_compensation', 1.))
+        self.filament_used += (cur_epos - self.last_epos) / extrude_factor
         self.last_epos = cur_epos
     def set_current_file(self, filename):
         self.reset()
