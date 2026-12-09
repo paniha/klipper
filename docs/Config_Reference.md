@@ -126,6 +126,12 @@ max_accel:
 #   decelerate to zero at each corner. The value specified here may be
 #   changed at runtime using the SET_VELOCITY_LIMIT command. The
 #   default is 5mm/s.
+#host_stall_rescue: False
+#   Experimental. If set to True, a background thread keeps generating
+#   the steps of moves that have already been planned when Klipper's
+#   main loop is briefly blocked (see the
+#   [FAQ](FAQ.md#what-happens-when-the-host-is-briefly-overloaded)).
+#   The default is False.
 ```
 
 ### [stepper]

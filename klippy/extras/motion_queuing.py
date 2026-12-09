@@ -20,6 +20,31 @@ SDS_CHECK_TIME = 0.001 # step+dir+step filter in stepcompress.c
 DRIP_SEGMENT_TIME = 0.050
 DRIP_TIME = 0.100
 
+MIN_REQUEST_LEAD = 0.050
+
+# Determine how far the host stall rescue may generate steps: it keeps
+# 2*kin_flush_delay away from the end of the planned motion (only a
+# "run out" generates the rest), and stops short of any event the host
+# must handle first (such as enabling a stepper motor). Returns
+# (step_gen_limit, run_out_time).
+def calc_guard_limits(need_step_gen_time, kin_flush_delay, event_times):
+    limit = need_step_gen_time - 2. * kin_flush_delay
+    events = [t - kin_flush_delay for t in event_times if t]
+    if not events:
+        return limit, need_step_gen_time
+    # The motion does not end before the host handles the event
+    limit = min([limit] + events)
+    return limit, limit
+
+class _MotionLock:
+    def __init__(self, acquire, release):
+        self.acquire = acquire
+        self.release = release
+    def __enter__(self):
+        self.acquire()
+    def __exit__(self, exc_type, exc_value, tb):
+        self.release()
+
 class PrinterMotionQueuing:
     def __init__(self, config):
         self.printer = printer = config.get_printer()
@@ -37,11 +62,16 @@ class PrinterMotionQueuing:
         self.steppersyncmgr_gen_steps = ffi_lib.steppersyncmgr_gen_steps
         self.steppersyncmgr_get_status = ffi_lib.steppersyncmgr_get_status
         self.ssm_status = ffi_main.new('struct steppersyncmgr_status *')
-        # Stall guard (keeps step generation going while the reactor is
-        # blocked - see steppersync.c)
+        # Host stall rescue: a "guard" thread keeps step generation going
+        # while the reactor is blocked (see steppersync.c)
+        self.rescue_enabled = config.getsection('printer').getboolean(
+            'host_stall_rescue', False)
         self.guard_active = False
         self.guard_flushes = self.guard_runouts = 0
         self.guard_runout_pending = False
+        self.guard_limit_callbacks = []
+        self.motion_lock_acquire = ffi_lib.motion_lock_acquire
+        self.motion_lock_release = ffi_lib.motion_lock_release
         # History expiration
         self.clear_history_time = 0.
         # Flush notification callbacks
@@ -123,9 +153,9 @@ class PrinterMotionQueuing:
         self._update_guard()
         if not self.guard_flushes and not self.guard_runouts:
             return False, ""
-        return False, "stall_guard=%d/%d" % (self.guard_flushes,
-                                             self.guard_runouts)
-    # Step generation progress (the stall guard may advance it)
+        return False, "host_stall_rescues=%d/%d" % (self.guard_flushes,
+                                                    self.guard_runouts)
+    # Step generation progress (the stall rescue may advance it)
     def _get_status(self):
         self.steppersyncmgr_get_status(self.steppersyncmgr, self.ssm_status)
         return self.ssm_status
@@ -135,11 +165,33 @@ class PrinterMotionQueuing:
     @property
     def last_step_gen_time(self):
         return self._get_status().last_step_gen_time
-    # Stall guard
+    # Hold the motion lock across a multi-step update of the planned
+    # motion, so the guard thread does not run in the middle of it
+    def motion_lock(self):
+        return _MotionLock(self.motion_lock_acquire, self.motion_lock_release)
+    # Host stall rescue
     def _handle_ready(self):
-        if self.can_pause:
+        if self.can_pause and self.rescue_enabled:
             self.guard_active = True
             self._set_guard_enabled(True)
+    def register_guard_limit(self, callback):
+        # callback(need_step_gen_time) returns the time of an event the
+        # host must handle before steps are generated for it (or 0.)
+        self.guard_limit_callbacks.append(callback)
+        self._update_guard()
+    def unregister_guard_limit(self, callback):
+        if callback in self.guard_limit_callbacks:
+            self.guard_limit_callbacks.remove(callback)
+            self._update_guard()
+    def get_min_request_time(self):
+        # Earliest print time a queued host request (such as an output pin
+        # change) should be sent for. Normally requests are sent well
+        # ahead; after a rescued stall, requests that came due while the
+        # host was blocked are sent late instead of in the past.
+        if not self.guard_active:
+            return 0.
+        systime = self.reactor.monotonic()
+        return self.mcu.estimated_print_time(systime) + MIN_REQUEST_LEAD
     def _handle_disconnect(self):
         self.guard_active = False
         self._set_guard_enabled(False)
@@ -154,9 +206,11 @@ class PrinterMotionQueuing:
             return
         ffi_main, ffi_lib = chelper.get_ffi()
         need_sg_time = self.need_step_gen_time
+        event_times = [cb(need_sg_time) for cb in self.guard_limit_callbacks]
+        limit, need_sg_time = calc_guard_limits(
+            need_sg_time, self.kin_flush_delay, event_times)
         ffi_lib.steppersyncmgr_guard_update(
-            self.steppersyncmgr, need_sg_time - 2. * self.kin_flush_delay,
-            need_sg_time, self.clear_history_time)
+            self.steppersyncmgr, limit, need_sg_time, self.clear_history_time)
         systime = self.reactor.monotonic()
         est_print_time = self.mcu.estimated_print_time(systime)
         ffi_lib.steppersyncmgr_guard_set_time(self.steppersyncmgr, systime,
@@ -179,11 +233,11 @@ class PrinterMotionQueuing:
             msg = "Internal error in stepcompress"
             queue_name = self.syncemitter_to_name.get(st.guard_error)
             self.printer.invoke_shutdown(msg, {"queue_name": queue_name,
-                                               "source": "stall guard"})
+                                               "source": "host stall rescue"})
             return
         if st.guard_flushes != self.guard_flushes:
-            logging.warning("Stall guard: generated steps %d times while"
-                            " the host was busy (smallest lead %.3fs)",
+            logging.warning("Host stall rescue: generated steps %d times"
+                            " while the host was busy (smallest lead %.3fs)",
                             st.guard_flushes - self.guard_flushes,
                             st.guard_min_lead)
             self.guard_flushes = st.guard_flushes
@@ -192,7 +246,7 @@ class PrinterMotionQueuing:
             self.guard_runout_pending = True
             msg = ("The host was busy for too long: the planned moves ran"
                    " out and the toolhead stopped")
-            logging.warning("Stall guard: %s", msg)
+            logging.warning("Host stall rescue: %s", msg)
             gcode = self.printer.lookup_object('gcode')
             gcode.respond_info(msg)
     def check_guard_runout(self):
@@ -204,8 +258,8 @@ class PrinterMotionQueuing:
         self.guard_runout_pending = False
         return pending
     def get_guard_stats(self):
-        return {'stall_guard_flushes': self.guard_flushes,
-                'stall_guard_runouts': self.guard_runouts}
+        return {'host_stall_rescues': self.guard_flushes,
+                'host_stall_runouts': self.guard_runouts}
     # Flush notification callbacks
     def register_flush_callback(self, callback, can_add_trapq=False):
         if can_add_trapq:

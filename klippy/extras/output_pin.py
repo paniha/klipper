@@ -28,8 +28,14 @@ class GCodeRequestQueue:
     def _flush_notification(self, must_flush_time, max_step_gen_time):
         min_sched_time = self.mcu.min_schedule_time()
         rqueue = self.rqueue
+        if not rqueue:
+            return
+        # After a rescued host stall, send overdue requests late instead of
+        # in the past (this is 0. unless host_stall_rescue is enabled)
+        min_request_time = self.motion_queuing.get_min_request_time()
         while rqueue:
-            next_time = max(rqueue[0][0], self.next_min_flush_time)
+            next_time = max(rqueue[0][0], self.next_min_flush_time,
+                            min_request_time)
             if next_time > must_flush_time:
                 return
             # Skip requests that have been overridden with a following request

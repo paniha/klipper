@@ -357,7 +357,7 @@ steppersync_flush(struct steppersync *ss, uint64_t move_clock)
 
 // The host code (Python) holds this lock around its calls into the
 // motion code (trapq, itersolve, stepcompress, steppersync and the
-// kinematics), and the stall guard below holds it while generating
+// kinematics), and the stall rescue below holds it while generating
 // steps, so the guard never runs in the middle of a host update. It is
 // recursive so that nested calls from the same thread are allowed.
 static pthread_mutex_t motion_lock;
@@ -391,13 +391,15 @@ motion_lock_release(void)
  * StepperSyncMgr - manage a list of steppersync
  ****************************************************************/
 
-// The stall guard keeps step generation going when the host's own
+// The stall rescue keeps step generation going when the host's own
 // background flushing is late (for example while the Python reactor is
 // blocked by a slow callback). The host normally keeps steps generated
 // 0.45 to 0.7 seconds ahead of the mcu; the guard only acts once the
 // host's flush timer is GUARD_HOST_LATE overdue and the lead has dropped
 // below GUARD_MIN_LEAD, and it never generates past the motion the host
-// has already planned.
+// has already planned. The host only enables it with the
+// host_stall_rescue option, and keeps its step_gen_limit short of any
+// event the host must handle first (such as enabling a stepper motor).
 #define GUARD_POLL_TIME 0.010
 #define GUARD_HOST_LATE 0.100
 #define GUARD_MIN_LEAD 0.250
@@ -408,7 +410,7 @@ struct steppersyncmgr {
     struct list_head ss_list;
     // Step generation progress (protected by the motion lock)
     double last_flush_time, last_step_gen_time;
-    // Stall guard (protected by the motion lock)
+    // Stall rescue (protected by the motion lock)
     pthread_t guard_tid;
     pthread_cond_t guard_cond;
     int guard_started, guard_enabled, guard_exit;
@@ -470,23 +472,26 @@ ssm_gen_steps(struct steppersyncmgr *ssm, double flush_time
     return failed_se;
 }
 
-// One pass of the stall guard (the motion lock must be held)
-static void
-guard_check(struct steppersyncmgr *ssm)
+enum { GUARD_IDLE, GUARD_FLUSHED, GUARD_RUNOUT };
+
+// One pass of the stall rescue at system time 'now' (the motion lock
+// must be held)
+static int
+guard_check(struct steppersyncmgr *ssm, double now)
 {
-    double now = get_monotonic();
     if (now < ssm->guard_host_waketime + GUARD_HOST_LATE)
         // The host's flush timer is not overdue
-        return;
+        return GUARD_IDLE;
     double est_print_time = (ssm->guard_print_time
                              + (now - ssm->guard_sys_time));
     double last_sg = ssm->last_step_gen_time;
     double lead = last_sg - est_print_time;
     struct syncemitter *failed_se = NULL;
+    int action;
     if (last_sg < ssm->guard_step_gen_limit) {
         // Stepping - generate ahead if the host flush is late
         if (lead >= GUARD_MIN_LEAD)
-            return;
+            return GUARD_IDLE;
         double want = est_print_time + GUARD_TARGET_LEAD;
         if (want > ssm->guard_step_gen_limit)
             want = ssm->guard_step_gen_limit;
@@ -494,17 +499,19 @@ guard_check(struct steppersyncmgr *ssm)
         failed_se = ssm_gen_steps(ssm, flush, want
                                   , ssm->guard_clear_history_time);
         ssm->status.guard_flushes++;
+        action = GUARD_FLUSHED;
     } else if (last_sg < ssm->guard_need_step_gen_time) {
         // Only the end of the planned motion is left - the host would
         // already have ended it, so finish it
         if (lead >= GUARD_MIN_LEAD)
-            return;
+            return GUARD_IDLE;
         double end = ssm->guard_need_step_gen_time;
         failed_se = ssm_gen_steps(ssm, end, end
                                   , ssm->guard_clear_history_time);
         ssm->status.guard_runouts++;
+        action = GUARD_RUNOUT;
     } else {
-        return;
+        return GUARD_IDLE;
     }
     if (ssm->status.guard_flushes + ssm->status.guard_runouts == 1
         || lead < ssm->status.guard_min_lead)
@@ -514,9 +521,10 @@ guard_check(struct steppersyncmgr *ssm)
         ssm->status.guard_error = failed_se;
         ssm->guard_enabled = 0;
     }
+    return action;
 }
 
-// Background thread of the stall guard
+// Background thread of the stall rescue
 static void *
 guard_thread(void *data)
 {
@@ -526,7 +534,7 @@ guard_thread(void *data)
     motion_lock_acquire();
     while (!ssm->guard_exit) {
         if (ssm->guard_enabled)
-            guard_check(ssm);
+            guard_check(ssm, get_monotonic());
         struct timespec ts;
         clock_gettime(CLOCK_MONOTONIC, &ts);
         ts = fill_time(ts.tv_sec + ts.tv_nsec * .000000001 + GUARD_POLL_TIME);
@@ -602,7 +610,7 @@ steppersyncmgr_gen_steps(struct steppersyncmgr *ssm, double flush_time
     return failed_se;
 }
 
-// Report step generation progress and stall guard activity
+// Report step generation progress and stall rescue activity
 void __visible
 steppersyncmgr_get_status(struct steppersyncmgr *ssm
                           , struct steppersyncmgr_status *status)
@@ -614,7 +622,7 @@ steppersyncmgr_get_status(struct steppersyncmgr *ssm
     motion_lock_release();
 }
 
-// Update the planned motion the stall guard may generate steps for:
+// Update the planned motion the stall rescue may generate steps for:
 // steps up to step_gen_limit can no longer change, and the planned
 // motion ends at need_step_gen_time
 void __visible
@@ -650,7 +658,19 @@ steppersyncmgr_guard_note_waketime(struct steppersyncmgr *ssm
     motion_lock_release();
 }
 
-// Enable or disable the stall guard (starting its thread if needed)
+// Run one pass of the stall rescue at the given system time, without
+// its thread (for tests). Returns 0 if it did nothing, 1 if it
+// generated steps ahead, 2 if it completed the planned motion.
+int __visible
+steppersyncmgr_guard_poll(struct steppersyncmgr *ssm, double now)
+{
+    motion_lock_acquire();
+    int ret = guard_check(ssm, now);
+    motion_lock_release();
+    return ret;
+}
+
+// Enable or disable the stall rescue (starting its thread if needed)
 int __visible
 steppersyncmgr_guard_enable(struct steppersyncmgr *ssm, int enable)
 {

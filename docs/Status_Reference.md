@@ -529,10 +529,12 @@ The following information is available in the `system_stats` object
   number of times a host task kept Klipper's main loop busy for 50ms or
   more, and the longest and the most recent such duration (in
   seconds). Each one is also logged with the tasks involved.
-- `stall_guard_flushes`, `stall_guard_runouts`: How often step
-  generation had to continue without the main loop because it was
-  busy, and how often the planned moves ran out during such a stall
-  (see [the FAQ](FAQ.md#what-happens-when-the-host-is-briefly-overloaded)).
+- `host_stall_rescues`, `host_stall_runouts`: With the experimental
+  `host_stall_rescue` option enabled, how often step generation had to
+  continue without the main loop because it was busy, and how often
+  the planned moves ran out during such a stall (see
+  [the FAQ](FAQ.md#what-happens-when-the-host-is-briefly-overloaded)).
+  Both are zero when the option is not enabled.
 
 ## temperature sensors
 

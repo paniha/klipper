@@ -49,7 +49,7 @@ class PrinterSysStats:
                'cputime': self.total_process_time,
                'memavail': self.last_mem_avail}
         # Host stalls: reactor callbacks that ran long, and how often the
-        # stall guard had to keep step generation going
+        # stall rescue had to keep step generation going
         gc = self.printer.lookup_object('garbage_collection', None)
         if gc is not None:
             sts.update(gc.get_stall_stats())

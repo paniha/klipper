@@ -32,7 +32,7 @@ struct syncemitter *steppersyncmgr_gen_steps(struct steppersyncmgr *ssm
 
 struct steppersyncmgr_status {
     double last_flush_time, last_step_gen_time;
-    // Stall guard activity
+    // Stall rescue activity
     uint32_t guard_flushes, guard_runouts;
     double guard_min_lead;
     struct syncemitter *guard_error;
@@ -47,6 +47,7 @@ void steppersyncmgr_guard_set_time(struct steppersyncmgr *ssm
                                    , double sys_time, double print_time);
 void steppersyncmgr_guard_note_waketime(struct steppersyncmgr *ssm
                                         , double waketime);
+int steppersyncmgr_guard_poll(struct steppersyncmgr *ssm, double now);
 int steppersyncmgr_guard_enable(struct steppersyncmgr *ssm, int enable);
 void motion_lock_acquire(void);
 void motion_lock_release(void);

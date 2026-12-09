@@ -89,6 +89,7 @@ defs_steppersync = """
         , double sys_time, double print_time);
     void steppersyncmgr_guard_note_waketime(struct steppersyncmgr *ssm
         , double waketime);
+    int steppersyncmgr_guard_poll(struct steppersyncmgr *ssm, double now);
     int steppersyncmgr_guard_enable(struct steppersyncmgr *ssm, int enable);
     void motion_lock_acquire(void);
     void motion_lock_release(void);
@@ -331,7 +332,7 @@ def check_build_c_library():
     os.rename(tempdestlib, destlib)
     return destlib
 
-# The motion code is shared with the stall guard thread in steppersync.c,
+# The motion code is shared with the stall rescue thread in steppersync.c,
 # so calls into it hold the motion lock
 defs_motion = [
     defs_stepcompress, defs_steppersync, defs_itersolve, defs_trapq,

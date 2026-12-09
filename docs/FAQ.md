@@ -406,22 +406,32 @@ half a second (a slow SD card, swapping, a heavy macro, another
 program hogging the CPU) ended the print with a "Timer too close"
 error.
 
-Step generation now has a fallback: if the main loop falls behind, a
-"stall guard" thread keeps generating the steps of the moves that have
-already been planned. Planned moves usually reach 0.5 to 1 second
-ahead, so shorter stalls pass without any effect on the print. If the
-main loop is busy for longer than the planned moves last, the toolhead
-stops where they end, Klipper reports "The host was busy for too long"
-in the console, and the print continues once the main loop is back.
-Such a sudden stop can leave a mark on the print, or skip steps at
-high speed, so the cause of the stall should still be fixed.
-
 Klipper logs every main loop stall of 50ms or more with the tasks
 involved, and counts them in the
-[system_stats status](Status_Reference.md#system_stats). Homing and
-probing moves are not covered by the stall guard, and neither are
-events that only the main loop can schedule (such as heater updates
-or pin changes requested during the stall).
+[system_stats status](Status_Reference.md#system_stats). The log is
+the place to start when looking for the cause.
+
+There is also an experimental fallback, off by default, that is
+enabled with `host_stall_rescue: True` in the
+[printer config section](Config_Reference.md#printer). With it, if the
+main loop falls behind, a background thread keeps generating the steps
+of the moves that have already been planned. Planned moves usually
+reach 0.5 to 1 second ahead, so shorter stalls pass without any effect
+on the print. If the main loop is busy for longer than the planned
+moves last, the toolhead stops where they end, Klipper reports "The
+host was busy for too long" in the console, and the print continues
+once the main loop is back. Such a sudden stop can leave a mark on the
+print, or skip steps at high speed, so the cause of the stall should
+still be fixed.
+
+The fallback has limits. It does not cover homing and probing moves.
+It stops short of a move that needs a stepper motor to be enabled
+first, because only the main loop can enable a motor. Other events
+that only the main loop can schedule, such as heater updates and pin
+changes requested during the stall, are sent once the main loop is
+back, so a pin change can happen later than requested. Heaters and
+`[pwm_tool]` pins still shut down if the stall lasts longer than their
+safety timeouts.
 
 ## Why does Klipper report errors? I lost my print!
 

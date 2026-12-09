@@ -266,11 +266,16 @@ class ToolHead:
             self.printer.send_event("toolhead:sync_print_time",
                                     curtime, est_print_time, self.print_time)
     def _process_lookahead(self, lazy=False):
+        # Queue the whole batch without the host stall rescue thread
+        # generating steps part way through it
+        with self.motion_queuing.motion_lock():
+            self._queue_lookahead_moves(lazy)
+    def _queue_lookahead_moves(self, lazy):
         moves = self.lookahead.flush(lazy=lazy)
         if not moves:
             return
-        # If the stall guard ended the planned motion while the host was
-        # busy, the next moves start from a new print_time
+        # If the host stall rescue ended the planned motion while the host
+        # was busy, the next moves start from a new print_time
         if self.motion_queuing.check_guard_runout():
             self.special_queuing_state = "NeedPrime"
         # Resync print_time if necessary

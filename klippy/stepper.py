@@ -242,6 +242,12 @@ class MCU_stepper:
             printer = self._mcu.get_printer()
             motion_queuing = printer.lookup_object('motion_queuing')
             motion_queuing.register_flush_callback(self._check_active)
+            # The host stall rescue must not step a motor before the host
+            # has enabled it
+            motion_queuing.register_guard_limit(self._find_first_activity)
+    def _find_first_activity(self, need_step_gen_time):
+        return self._itersolve_check_active(self._stepper_kinematics,
+                                            need_step_gen_time)
     def _check_active(self, must_flush_time, max_step_gen_time):
         sk = self._stepper_kinematics
         ret = self._itersolve_check_active(sk, max_step_gen_time)
@@ -252,6 +258,7 @@ class MCU_stepper:
         printer = self._mcu.get_printer()
         motion_queuing = printer.lookup_object('motion_queuing')
         motion_queuing.unregister_flush_callback(self._check_active)
+        motion_queuing.unregister_guard_limit(self._find_first_activity)
         cbs = self._active_callbacks
         self._active_callbacks = []
         # Invoke callbacks
