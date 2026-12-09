@@ -8,6 +8,44 @@ All dates in this document are approximate.
 
 ## Changes
 
+20261209: The `[icm20948]` module now uses the micro-controller code of
+the mpu9250 driver (the `query_mpu9250` commands). A micro-controller
+with an icm20948 attached must be flashed with this version of
+Klipper, or Klipper will fail to connect to it.
+
+20261209: An `[extruder_stepper]` is now a manual stepper that starts
+synced to its extruder. After `SYNC_EXTRUDER_MOTION
+EXTRUDER=<name> MOTION_QUEUE=` it can be moved with `MANUAL_STEPPER`,
+and the new `SET_STEPPER_ROTATION_DISTANCE` command works for it.
+Likewise, a `[manual_stepper]` can now be synced to an extruder. The
+names of `[extruder]`, `[extruder_stepper]` and `[manual_stepper]`
+sections must differ from each other (this was already required, but
+the error is now clearer).
+
+20261209: `[skew_correction]` is now always applied before
+`[z_thermal_adjust]` (and both before `[bed_mesh]`). Previously the
+order followed the order of the sections in the config file.
+
+20261209: `SET_PIN` commands for a `[pwm_cycle_time]` pin are now
+queued like those of `[output_pin]`: when several are issued within
+100ms of each other, the intermediate values may be skipped. `SET_PIN
+TEMPLATE=` is now supported for these pins.
+
+20261209: The cartesian, corexy, corexz, hybrid_corexy and
+hybrid_corexz kinematics are now presets of the generic_cartesian
+kinematics. Config files do not change. Kinematics plugins that import
+`kinematics.corexy` or the other old modules still work, but those
+modules are deprecated and will be removed.
+
+20261209: Several Python names used by out-of-tree modules have moved,
+including `gcode_move.set_move_transform()` and the `Kp`, `Ki`, `Kd`
+and `max_delta` attributes of a heater's control object (now on its
+`pid` or `hysteresis` member). The old names still work but are
+deprecated, and each use is reported in `printer.configfile.warnings`.
+See [Adding a host module](Code_Overview.md#adding-a-host-module) for
+the list. Move transforms must pass moves on through their
+`next_transform` attribute.
+
 20261205: Filament width sensors no longer issue `M221`. Their flow
 compensation is applied as a separate factor, reported as
 `printer.gcode_move.flow_compensation`, and `M221` values set by the
