@@ -273,6 +273,16 @@ The following information is available for heater objects such as
 - `can_extrude`: If extruder can extrude (defined by `min_extrude_temp`),
   available only for [extruder](Config_Reference.md#extruder)
 
+## heater_group
+
+The following information is available in
+[heater_group some_name](Config_Reference.md#heater_group) objects:
+- `heaters`: The names of the heaters in the group.
+- `flow_rate`: The extrusion rate (in mm/s of the extruder axis) that
+  drives the flow feedforward, averaged over `flow_window` seconds.
+- `flow_feedforward`: The power each heater currently adds for the
+  extrusion (0.0 when no flow feedforward is configured).
+
 ## heaters
 
 The following information is available in the `heaters` object (this

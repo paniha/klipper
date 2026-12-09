@@ -860,6 +860,49 @@ and RAW sensor value for calibration points.
 #### DISABLE_FILAMENT_WIDTH_LOG
 `DISABLE_FILAMENT_WIDTH_LOG`: Turn off diameter logging.
 
+### [heater_group]
+
+The following command is available when a
+[heater_group config section](Config_Reference.md#heater_group) is
+enabled.
+
+#### HEATER_GROUP_CALIBRATE
+`HEATER_GROUP_CALIBRATE GROUP=<config_name>
+TARGET=<temperature>[,<temperature>...] [PASSES=<count>] [STEP=<degrees>]
+[FLOW=<mm/s>] [FLOW_TIME=<seconds>] [SETTLE_TIME=<seconds>]
+[AVERAGE_TIME=<seconds>] [MAX_WAIT=<seconds>] [WRITE_FILE=1]`: Calibrate
+the heaters of a group together. TARGET gives one temperature for all
+heaters, or one per heater in the order of the `heaters` option. The
+command heats all heaters to their targets and waits until they hold
+them, then:
+- Runs a PID calibration (as PID_CALIBRATE does) of each heater in
+  turn while the other heaters hold their targets, so that each heater
+  is tuned with the heat its neighbors bring. PASSES (default 2) sets
+  how many times all heaters are tuned; the second pass tunes each
+  heater with its neighbors already using their new values.
+- If STEP is not 0 (default 10 degrees), raises the target of each
+  heater in turn by STEP and measures how the power of every heater
+  changes once all hold their targets again. From this it reports how
+  many degrees 10% more power in one heater brings to each heater,
+  and the relative gain of each heater (1.0 means its control is not
+  affected by the others). The report says whether the heaters
+  interact little, moderately or strongly.
+- If FLOW is given, extrudes at FLOW mm/s (as mm of the extruder axis)
+  for FLOW_TIME seconds (default 120) and measures the extra power
+  each heater needs, which sets `flow_feedforward`. The active
+  extruder must be the group's extruder, and the nozzle must be at a
+  place where it can purge material.
+
+The command waits up to MAX_WAIT seconds (default 1800) at each step.
+A heater holds its target once it stays within 1 degree of it for
+SETTLE_TIME seconds (default 60); powers are averaged over AVERAGE_TIME
+seconds (default 120). A calibration of a slow barrel can take an
+hour or more. Heaters that use `control: watermark` are held by their
+watermark control until they have been tuned. WRITE_FILE=1 writes the
+temperatures and powers to /tmp/heater_group_test.txt. At the end the
+heaters are turned off; SAVE_CONFIG stores the PID parameters and the
+flow feedforward. An ABORT (or a fast cancel) stops the calibration.
+
 ### [heaters]
 
 The heaters module is automatically loaded if a heater is defined in

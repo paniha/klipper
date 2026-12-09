@@ -2937,6 +2937,39 @@ target temperature.
 #   parameters.
 ```
 
+### [heater_group]
+
+Heaters that heat one part together, such as the heating zones along
+the barrel of a pellet extruder (one may define any number of sections
+with a "heater_group" prefix). Each heater keeps its own config
+section and control. The group adds the HEATER_GROUP_CALIBRATE command
+(see [G-Codes](G-Codes.md#heater_group)), which tunes the PID of each
+heater with the other heaters at temperature and measures how strongly
+they heat each other, and an optional flow feedforward: extra heater
+power in proportion to the extrusion rate, applied before the material
+cools the zones.
+
+```
+[heater_group my_barrel]
+heaters:
+#   A comma separated list of the heaters in the group, for example:
+#   extruder, barrel_zone2, barrel_zone3. This parameter must be
+#   provided.
+#extruder: extruder
+#   The extruder whose extrusion rate drives the flow feedforward. The
+#   default is "extruder".
+#flow_feedforward:
+#   A comma separated list, one value per heater, of the extra heater
+#   power (0.0 to 1.0) per mm/s of extrusion. While a heater has a
+#   target temperature, its PID control adds this times the current
+#   extrusion rate to its output. HEATER_GROUP_CALIBRATE with a FLOW
+#   parameter measures these values. The heaters must use PID
+#   control. The default is to not use a flow feedforward.
+#flow_window: 2.0
+#   The time (in seconds) over which the extrusion rate is averaged.
+#   The default is 2 seconds.
+```
+
 ### [temperature_sensor]
 
 Generic temperature sensors. One can define any number of additional
