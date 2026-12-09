@@ -117,9 +117,15 @@ class AuxAxisMotion(MotionOwner):
         return end_time
     def do_move(self, movepos, speed, accel, sync=True):
         self.sync_print_time()
-        self.next_cmd_time = self._submit_move(self.next_cmd_time, movepos,
-                                               speed, accel)
-        self.queue.note_activity(self.next_cmd_time)
+        motion_queuing = self.printer.lookup_object('motion_queuing')
+        with motion_queuing.motion_lock():
+            # Check the time again with the motion lock held, so that the
+            # host stall rescue cannot end the planned motion before this
+            # move is queued (this check does not wait)
+            self.sync_print_time()
+            self.next_cmd_time = self._submit_move(
+                self.next_cmd_time, movepos, speed, accel)
+            self.queue.note_activity(self.next_cmd_time)
         if sync:
             self.sync_print_time()
     # MotionOwner interface (used by homing)

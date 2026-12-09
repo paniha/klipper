@@ -45,6 +45,14 @@ class _MotionLock:
     def __exit__(self, exc_type, exc_value, tb):
         self.release()
 
+# Without the host stall rescue there is no other thread to lock out
+class _NoLock:
+    def __enter__(self):
+        pass
+    def __exit__(self, exc_type, exc_value, tb):
+        pass
+_NO_LOCK = _NoLock()
+
 class PrinterMotionQueuing:
     def __init__(self, config):
         self.printer = printer = config.get_printer()
@@ -168,6 +176,8 @@ class PrinterMotionQueuing:
     # Hold the motion lock across a multi-step update of the planned
     # motion, so the guard thread does not run in the middle of it
     def motion_lock(self):
+        if not self.guard_active:
+            return _NO_LOCK
         return _MotionLock(self.motion_lock_acquire, self.motion_lock_release)
     # Host stall rescue
     def _handle_ready(self):

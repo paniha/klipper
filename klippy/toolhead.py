@@ -327,12 +327,18 @@ class ToolHead:
         self._flush_lookahead()
         self.motion_queuing.flush_all_steps()
     def get_last_move_time(self):
-        if self.special_queuing_state:
-            self._flush_lookahead()
-            self._calc_print_time()
-        else:
-            self._process_lookahead()
-        return self.print_time
+        with self.motion_queuing.motion_lock():
+            # If the host stall rescue ended the planned motion while the
+            # host was busy, start again from a new print_time (the caller
+            # may queue motion of its own at the returned time)
+            if self.motion_queuing.check_guard_runout():
+                self.special_queuing_state = "NeedPrime"
+            if self.special_queuing_state:
+                self._flush_lookahead()
+                self._calc_print_time()
+            else:
+                self._process_lookahead()
+            return self.print_time
     def _priming_handler(self, eventtime):
         self.reactor.unregister_timer(self.priming_timer)
         self.priming_timer = None
