@@ -50,6 +50,8 @@ class Heater:
         self.lock = threading.Lock()
         self.last_temp = self.smoothed_temp = self.target_temp = 0.
         self.last_temp_time = 0.
+        # Optional known heating demand (see set_feedforward())
+        self.feedforward_cb = None
         # pwm caching
         self.next_pwm_time = 0.
         self.last_pwm_value = 0.
@@ -135,6 +137,14 @@ class Heater:
             self.control = control
             self.target_temp = 0.
         return old_control
+    def set_feedforward(self, callback):
+        # callback(read_time) returns a known heating demand (0.0 to
+        # max_power) that PID control adds to its output while heating
+        self.feedforward_cb = callback
+    def get_feedforward(self, read_time):
+        if self.feedforward_cb is None or self.target_temp <= 0.:
+            return 0.
+        return max(0., min(self.max_power, self.feedforward_cb(read_time)))
     def alter_target(self, target_temp):
         if target_temp:
             target_temp = max(self.min_temp, min(self.max_temp, target_temp))
@@ -210,8 +220,9 @@ class ControlPID:
         self.pid = control.PID(config, self.heater_max_power,
                                heater.get_smooth_time())
     def temperature_update(self, read_time, temp, target_temp):
+        feedforward = self.heater.get_feedforward(read_time)
         pwm = self.pid.update(read_time, temp, target_temp,
-                              self.heater_max_power)
+                              self.heater_max_power, feedforward)
         self.heater.set_pwm(read_time, pwm)
     def check_busy(self, eventtime, smoothed_temp, target_temp):
         return self.pid.check_busy(smoothed_temp, target_temp)
