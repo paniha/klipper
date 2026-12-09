@@ -378,9 +378,16 @@ The following may also be useful:
   `gcode_move.add_move_transform(name, transform, priority)`. The
   transform provides `move()` and `get_position()`, and its
   `next_transform` attribute is set to the stage it passes moves to.
-  Stages run in order of priority, lowest first; see
+  Always pass moves on through `self.next_transform`, and do not keep
+  a reference to the next stage: stages can be added and removed while
+  Klipper runs (`exclude_object` and `tuning_tower` are added when a
+  print or a test starts), and `next_transform` is updated when that
+  happens. Stages run in order of priority, lowest first; see
   `TRANSFORM_PRIORITIES` in klippy/extras/gcode_move.py for the
-  priorities of the built-in stages.
+  priorities of the built-in stages. A transform installed with the
+  deprecated `set_move_transform()` runs first, before all of them;
+  the value that call returns always passes moves to the stage that
+  currently follows the transform.
 * Some names have moved and their old names are deprecated. They still
   work, but each use is listed as a warning in
   `printer.configfile.warnings`, and they will be removed:

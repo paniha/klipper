@@ -16,6 +16,26 @@ TRANSFORM_PRIORITIES = {
     'bed_level': 50,      # bed_mesh or bed_tilt
 }
 
+# Returned by the deprecated set_move_transform(). Plugins store it and
+# forward moves to it, sometimes under a name other than
+# 'next_transform'. It always forwards to the stage that currently
+# follows the plugin's transform, so stages added later at run time
+# (such as exclude_object and tuning_tower) are not skipped.
+class LegacyNextStage:
+    def __init__(self, gcode_move, transform, seq):
+        self.gcode_move = gcode_move
+        self.transform = transform
+        self.seq = seq
+    def move(self, newpos, speed):
+        return self.gcode_move._get_next_stage(self.transform).move(
+            newpos, speed)
+    def get_position(self):
+        return self.gcode_move._get_next_stage(self.transform).get_position()
+    def __getattr__(self, name):
+        if name.startswith('_') or name in ('gcode_move', 'transform', 'seq'):
+            raise AttributeError(name)
+        return getattr(self.gcode_move._get_next_stage(self.transform), name)
+
 class GCodeMove:
     def __init__(self, config):
         self.printer = printer = config.get_printer()
@@ -55,6 +75,7 @@ class GCodeMove:
         self.position_with_transform = (lambda: [0., 0., 0., 0.])
         self.transform_stages = {}
         self.transform_seq = 0
+        self.stage_links = []
         # Register callbacks
         printer.register_event_handler("klippy:ready", self._handle_ready)
         printer.register_event_handler("klippy:shutdown", self._handle_shutdown)
@@ -116,17 +137,25 @@ class GCodeMove:
     def _link_transforms(self):
         stages = sorted(self.transform_stages.values(), key=lambda s: s[:2])
         head = self.printer.lookup_object('toolhead', None)
+        links = []
         for priority, seq, transform in reversed(stages):
             transform.next_transform = head
+            links.append((transform, head))
             head = transform
+        self.stage_links = links
         self.move_transform = stages[0][2] if stages else None
         if head is not None:
             self.move_with_transform = head.move
             self.position_with_transform = head.get_position
+    def _get_next_stage(self, transform):
+        for t, next_stage in self.stage_links:
+            if t is transform:
+                return next_stage
+        return self.printer.lookup_object('toolhead')
     # Deprecated interface: install 'transform' as the outermost stage,
-    # or, given the transform a previous call returned, remove the
-    # stages installed after it.  Returns the previous outermost
-    # transform.
+    # or, given the value a previous call returned, remove the stages
+    # installed since that call.  Returns a stand-in for the next stage
+    # (see LegacyNextStage).
     def set_move_transform(self, transform, force=False):
         configfile.deprecated_names.note(
             "gcode_move.set_move_transform()",
@@ -138,6 +167,14 @@ class GCodeMove:
         if old_transform is None:
             old_transform = self.printer.lookup_object('toolhead', None)
         stages = sorted(self.transform_stages.items(), key=lambda s: s[1][:2])
+        if isinstance(transform, LegacyNextStage):
+            # Remove the stage that received this value, and any legacy
+            # stages installed after it
+            for name, (p, seq, t) in stages:
+                if name.startswith("legacy-") and -seq >= transform.seq:
+                    del self.transform_stages[name]
+            self._link_transforms()
+            return old_transform
         known = [t for n, (p, q, t) in stages]
         toolhead = self.printer.lookup_object('toolhead', None)
         if transform in known or (transform is toolhead and toolhead):
@@ -153,7 +190,7 @@ class GCodeMove:
         self.transform_stages["legacy-%d" % (self.transform_seq,)] = (
             LEGACY_TRANSFORM_PRIORITY, -self.transform_seq, transform)
         self._link_transforms()
-        return old_transform
+        return LegacyNextStage(self, transform, self.transform_seq)
     def _get_gcode_position(self):
         p = [lp - bp for lp, bp in zip(self.last_position, self.base_position)]
         p[3] /= self.extrude_factor
