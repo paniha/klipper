@@ -139,13 +139,19 @@ class VirtualSD:
         self.must_pause_work = False
         self.work_timer = self.reactor.register_timer(
             self.work_handler, self.reactor.NOW)
+    def _close_file(self):
+        # Closing the file waits for the file thread, during which other
+        # code may run: detach the file first, so that it is closed once
+        current_file = self.current_file
+        self.current_file = None
+        if current_file is not None:
+            current_file.close()
+        return current_file is not None
     def do_cancel(self):
         if self.current_file is not None:
             self.do_pause()
         # An aborted print may have closed the file while pausing
-        if self.current_file is not None:
-            self.current_file.close()
-            self.current_file = None
+        if self._close_file():
             self.print_stats.note_cancel()
         self.file_position = self.file_size = 0
     # G-Code commands
@@ -154,9 +160,7 @@ class VirtualSD:
     def _reset_file(self):
         if self.current_file is not None:
             self.do_pause()
-        if self.current_file is not None:
-            self.current_file.close()
-            self.current_file = None
+        self._close_file()
         self.file_position = self.file_size = 0
         self.print_stats.reset()
         self.printer.send_event("virtual_sdcard:reset_file")
@@ -285,8 +289,7 @@ class VirtualSD:
                     break
                 if not data:
                     # End of file
-                    self.current_file.close()
-                    self.current_file = None
+                    self._close_file()
                     logging.info("Finished SD card print")
                     self.gcode.respond_raw("Done printing file")
                     break
@@ -332,14 +335,13 @@ class VirtualSD:
                 lines = []
                 partial_input = ""
         logging.info("Exiting SD card print (position %d)", self.file_position)
-        self.work_timer = None
         self.cmd_from_sd = False
         if self.print_aborted:
-            # Aborted: end the print as cancelled (no on_error_gcode)
+            # Aborted: end the print as cancelled (no on_error_gcode).
+            # The print stays active until the file is closed, so that
+            # do_pause() callers do not close it at the same time.
             self.print_aborted = False
-            if self.current_file is not None:
-                self.current_file.close()
-                self.current_file = None
+            if self._close_file():
                 self.print_stats.note_cancel()
             self.file_position = self.file_size = 0
         elif error_message is not None:
@@ -348,6 +350,7 @@ class VirtualSD:
             self.print_stats.note_pause()
         else:
             self.print_stats.note_complete()
+        self.work_timer = None
         return self.reactor.NEVER
 
 def load_config(config):
