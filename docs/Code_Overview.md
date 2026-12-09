@@ -391,6 +391,7 @@ The following may also be useful:
   | `filament_switch_sensor.RunoutHelper` | `digital_input.RunoutPolicy` |
   | `force_move.calc_move_time` | `aux_motion.calc_move_time` |
   | `heaters.AMBIENT_TEMP`, `heaters.PID_PARAM_BASE` | `control.AMBIENT_TEMP`, `control.PID_PARAM_BASE` |
+  | `kinematics.cartesian`, `kinematics.corexy`, `kinematics.corexz`, `kinematics.hybrid_corexy`, `kinematics.hybrid_corexz` | `kinematics.cartesian_presets` |
 
 ## Adding new kinematics
 

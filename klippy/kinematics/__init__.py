@@ -7,8 +7,8 @@ import importlib
 
 # Load the kinematics named by the [printer] "kinematics" option.  The
 # cartesian family (cartesian, corexy, corexz, hybrid_corexy and
-# hybrid_corexz) are presets of generic_cartesian and have no module of
-# their own.
+# hybrid_corexz) are presets of generic_cartesian. Their old modules
+# remain only for plugins that import them, and are not used here.
 def load_kinematics(toolhead, config, kin_name):
     from . import cartesian_presets
     if kin_name in cartesian_presets.PRESETS:
