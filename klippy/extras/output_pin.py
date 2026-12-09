@@ -215,6 +215,7 @@ class PrinterOutputPin:
         self.scale = 1.
         self.last_print_time = 0.
         self.cycle_time = self.default_cycle_time = None
+        self.template_cycle_time = None
         # Setup mcu pin
         if mode == 'digital':
             self.mcu_pin = ppins.setup_pin('digital_out', config.get('pin'))
@@ -261,6 +262,7 @@ class PrinterOutputPin:
             self.mcu_pin = pwm_cycle_time.MCU_pwm_cycle(
                 pin_params, cycle_time, self.last_value, self.shutdown_value)
             self.cycle_time = self.default_cycle_time = cycle_time
+            self.template_cycle_time = cycle_time
         else:
             self.mcu_pin.setup_start_value(self.last_value,
                                            self.shutdown_value)
@@ -305,7 +307,7 @@ class PrinterOutputPin:
         except ValueError as e:
             logging.exception("output_pin template render error")
             value = 0.
-        self.gcrq.send_async_request((value, self.default_cycle_time))
+        self.gcrq.send_async_request((value, self.template_cycle_time))
     cmd_SET_PIN_help = "Set the value of an output pin"
     def cmd_SET_PIN(self, gcmd):
         value = gcmd.get_float('VALUE', None, minval=0., maxval=self.scale)
@@ -316,6 +318,13 @@ class PrinterOutputPin:
         if template is not None:
             if self.gcrq is None:
                 raise gcmd.error("This pin does not support templates")
+            if self.mode == 'pwm_variable_cycle':
+                # Like SET_PIN VALUE, the cycle time is not stored between
+                # commands: template updates use the CYCLE_TIME given here
+                max_duration = self.mcu_pin.get_mcu().max_nominal_duration()
+                self.template_cycle_time = gcmd.get_float(
+                    'CYCLE_TIME', self.default_cycle_time, above=0.,
+                    maxval=max_duration)
             self.template_eval.set_template(gcmd, self._template_update)
             return
         # Read requested value

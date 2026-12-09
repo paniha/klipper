@@ -1360,9 +1360,11 @@ CYCLE_TIME parameter is not stored between SET_PIN commands (any
 SET_PIN command without an explicit CYCLE_TIME parameter will use the
 `cycle_time` specified in the pwm_cycle_time config section).
 
-`SET_PIN PIN=config_name TEMPLATE=<template_name> [<param_x>=<literal>]`:
-Assigns a display template as for [output_pin](#output_pin) pins; the
-pin then runs at its configured `cycle_time`.
+`SET_PIN PIN=config_name TEMPLATE=<template_name> [<param_x>=<literal>]
+[CYCLE_TIME=<cycle_time>]`: Assigns a display template as for
+[output_pin](#output_pin) pins. The template's values are applied with
+the given CYCLE_TIME, or else the `cycle_time` specified in the
+pwm_cycle_time config section.
 
 ### [quad_gantry_level]
 

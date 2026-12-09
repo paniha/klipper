@@ -1,0 +1,8 @@
+# A template on a pwm_cycle_time pin can be given its own cycle time
+# (0.02 s here, the configured cycle_time is 0.01 s)
+DICTIONARY atmega2560.dict
+CONFIG pwm.cfg
+
+SET_PIN PIN=cycle_pwm_pin VALUE=0.5 CYCLE_TIME=0.03
+G4 P200
+SET_PIN PIN=cycle_pwm_pin TEMPLATE=cycle_template CYCLE_TIME=0.02
