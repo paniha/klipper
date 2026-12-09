@@ -56,9 +56,16 @@ class HomingOverride:
         context = self.template.create_template_context()
         context['params'] = gcmd.get_command_parameters()
         context['rawparams'] = gcmd.get_raw_command_parameters()
+        gcode = self.printer.lookup_object('gcode')
         try:
             self.in_script = True
             self.template.run_gcode_from_command(context)
+        except gcode.abort_error:
+            # An abort (such as a fast cancel) can stop the script before
+            # it homes the axes given a forced position: they are not
+            # really homed
+            toolhead.get_kinematics().clear_homing_state(homing_axes)
+            raise
         finally:
             self.in_script = False
 

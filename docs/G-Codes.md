@@ -690,8 +690,10 @@ next checkpoint: the next line of a macro, a heater wait (`M109`,
 A print from [virtual_sdcard](Config_Reference.md#virtual_sdcard)
 stops without running `on_error_gcode`, is reported as cancelled, and
 `CANCEL_PRINT` is then run. Moves that were already planned still
-finish (up to about 2 seconds of motion), and an interrupted `G28`
-leaves the axes unhomed. Unlike `M112`, the micro-controllers keep
+finish (up to about 2 seconds of motion). An interrupted `G28` leaves
+the stepper motors on, so that an axis held up by its motors (such as
+a gantry or bed on belted Z) does not fall; the axes it had not
+finished homing become unhomed. Unlike `M112`, the micro-controllers keep
 running, so no `FIRMWARE_RESTART` is needed. Use `M112` when the
 printer must stop immediately. Inside a macro or a print file, `ABORT`
 ends that macro or print.

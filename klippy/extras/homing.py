@@ -182,7 +182,7 @@ class HomingMove:
                 error = str(e)
         if aborted:
             gcode.check_abort()
-            raise self.printer.command_error("Homing move aborted")
+            raise gcode.abort_error("Homing move aborted")
         if error is not None:
             raise self.printer.command_error(error)
         return trigpos
@@ -202,10 +202,14 @@ class Homing:
         self.changed_axes = []
         self.trigger_mcu_pos = {}
         self.adjust_pos = {}
+        # Axes marked homed by the home_rails() call in progress
+        self.unfinished_axes = ""
     def set_axes(self, axes):
         self.changed_axes = axes
     def get_axes(self):
         return self.changed_axes
+    def get_unfinished_axes(self):
+        return self.unfinished_axes
     def get_trigger_position(self, stepper_name):
         return self.trigger_mcu_pos[stepper_name]
     def set_stepper_adjustment(self, stepper_name, adjustment):
@@ -223,6 +227,7 @@ class Homing:
         homing_axes = "".join(["xyz"[axis] for axis in range(3)
                                if forcepos[axis] is not None])
         startpos = self._fill_coord(forcepos)
+        self.unfinished_axes = homing_axes
         self.toolhead.set_position(startpos, homing_axes=homing_axes)
     def _retract_move(self, homing_info, forcepos, movepos):
         # Determine retract position and move to it
@@ -331,6 +336,7 @@ class Homing:
         else:
             # Perform normal home to endstops
             self._do_home_rails(rails, forcepos, movepos)
+        self.unfinished_axes = ""
         self.printer.send_event("homing:home_axes", self)
 
 class PrinterHoming:
@@ -382,10 +388,17 @@ class PrinterHoming:
         kin = self.printer.lookup_object('toolhead').get_kinematics()
         try:
             kin.home(homing_state)
-        except self.printer.command_error:
+        except self.printer.command_error as e:
             if self.printer.is_shutdown():
                 raise self.printer.command_error(
                     "Homing failed due to printer shutdown")
+            gcode = self.printer.lookup_object('gcode')
+            if isinstance(e, gcode.abort_error):
+                # An abort (such as a fast cancel) leaves the motors on,
+                # so that an axis held up by its motors does not fall.
+                # Only the axes part way through homing become unhomed.
+                kin.clear_homing_state(homing_state.get_unfinished_axes())
+                raise
             self.printer.lookup_object('stepper_enable').motor_off()
             raise
 
