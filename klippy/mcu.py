@@ -283,7 +283,9 @@ class MCU_trsync:
 
 TRSYNC_TIMEOUT = 0.025
 TRSYNC_SINGLE_MCU_TIMEOUT = 0.250
-TRSYNC_TIMEOUT_MAX = 0.100
+# A longer multi-mcu timeout (trsync_timeout_max) is opt-in: it also
+# delays how soon a lost link stops a homing or probing move
+TRSYNC_TIMEOUT_MAX = TRSYNC_TIMEOUT
 # Share of the timeout left for a report to cross two links (each MCU
 # reports every 30% of the timeout)
 TRSYNC_LATENCY_SHARE = 0.7
@@ -296,6 +298,7 @@ class TriggerDispatch:
         self._trdispatch = ffi_main.gc(ffi_lib.trdispatch_alloc(), ffi_lib.free)
         self._trsyncs = [MCU_trsync(mcu, self._trdispatch)]
         self._logged_timeout = TRSYNC_TIMEOUT
+        self._wanted_timeout = 0.
     def get_oid(self):
         return self._trsyncs[0].get_oid()
     def get_command_queue(self):
@@ -340,13 +343,23 @@ class TriggerDispatch:
                                        for t in self._trsyncs])
         main_mcu = self._mcu.get_printer().lookup_object('mcu')
         max_timeout = main_mcu.get_trsync_timeout_max()
-        timeout = min(max_timeout,
-                      max(TRSYNC_TIMEOUT, rtt / TRSYNC_LATENCY_SHARE))
+        self._wanted_timeout = max(TRSYNC_TIMEOUT, rtt / TRSYNC_LATENCY_SHARE)
+        timeout = min(max_timeout, self._wanted_timeout)
         if abs(timeout - self._logged_timeout) > .2 * self._logged_timeout:
             logging.info("Multi-mcu homing timeout %.1fms (slowest link"
                          " round trip %.1fms)", timeout * 1000., rtt * 1000.)
             self._logged_timeout = timeout
         return timeout
+    def get_timeout_hint(self):
+        # Hint for a communication timeout on a slow (but working) link
+        main_mcu = self._mcu.get_printer().lookup_object('mcu')
+        max_timeout = main_mcu.get_trsync_timeout_max()
+        if len(self._trsyncs) < 2 or self._wanted_timeout <= max_timeout:
+            return ""
+        return ("\nThe slowest link's measured round trip calls for a %.0fms"
+                " timeout (now %.0fms). See trsync_timeout_max in the [mcu]"
+                " config section." % (self._wanted_timeout * 1000.,
+                                      max_timeout * 1000.))
     def wait_end(self, end_time):
         etrsync = self._trsyncs[0]
         etrsync.set_home_end_time(end_time)
@@ -417,7 +430,8 @@ class MCU_endstop:
         res = self._dispatch.stop()
         if res >= MCU_trsync.REASON_COMMS_TIMEOUT:
             cmderr = self._mcu.get_printer().command_error
-            raise cmderr("Communication timeout during homing")
+            raise cmderr("Communication timeout during homing"
+                         + self._dispatch.get_timeout_hint())
         if res != MCU_trsync.REASON_ENDSTOP_HIT:
             return 0.
         if self._mcu.is_fileoutput():

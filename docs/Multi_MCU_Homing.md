@@ -39,7 +39,13 @@ result in homing failures.
 
 Should high latency result in a failure (or if some other
 communication issue is detected) then Klipper will raise a
-"Communication timeout during homing" error.
+"Communication timeout during homing" error. If the error says that
+the slowest link's round trip calls for a longer timeout, the
+`trsync_timeout_max` option of the
+[mcu config section](Config_Reference.md#mcu) lets the timeout grow
+with the measured round trip. That avoids the error on a slow but
+working link, at the cost of more travel before a move stops if a
+link is lost.
 
 Note that an axis with multiple steppers (eg, `stepper_z` and
 `stepper_z1`) need to be on the same micro-controller in order to use
