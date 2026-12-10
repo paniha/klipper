@@ -30,6 +30,8 @@ struct trdispatch_mcu {
     uint32_t trsync_oid, set_timeout_msgtag, trigger_msgtag;
 
     // Remaining fields protected by trdispatch lock
+    // An mcu takes part in a trigger test only once set up for it
+    uint32_t is_used;
     uint64_t last_status_clock, expire_clock;
     uint64_t expire_ticks, min_extend_ticks;
     struct clock_estimate ce;
@@ -83,7 +85,8 @@ handle_trsync_state(struct fastreader *fr, double eventtime
         td->can_trigger = 0;
         struct trdispatch_mcu *m;
         list_for_each_entry(m, &td->tdm_list, node) {
-            send_trsync_trigger(m);
+            if (m->is_used)
+                send_trsync_trigger(m);
         }
         goto done;
     }
@@ -97,6 +100,8 @@ handle_trsync_state(struct fastreader *fr, double eventtime
     double min_time = PR_NEVER, next_min_time = PR_NEVER;
     struct trdispatch_mcu *m, *min_tdm = NULL;
     list_for_each_entry(m, &td->tdm_list, node) {
+        if (!m->is_used)
+            continue;
         double status_time = clock_to_time(&m->ce, m->last_status_clock);
         if (status_time < next_min_time) {
             next_min_time = status_time;
@@ -112,6 +117,8 @@ handle_trsync_state(struct fastreader *fr, double eventtime
 
     // Send trsync_set_timeout messages to other mcus (if needed)
     list_for_each_entry(m, &td->tdm_list, node) {
+        if (!m->is_used)
+            continue;
         double status_time = m == min_tdm ? next_min_time : min_time;
         uint64_t expire=clock_from_time(&m->ce, status_time) + m->expire_ticks;
         if (expire >= m->expire_clock + m->min_extend_ticks) {
@@ -129,7 +136,12 @@ void __visible
 trdispatch_start(struct trdispatch *td, uint32_t dispatch_reason)
 {
     pthread_mutex_lock(&td->lock);
-    if (td->is_active || list_empty(&td->tdm_list)) {
+    int used_count = 0;
+    struct trdispatch_mcu *tdm;
+    list_for_each_entry(tdm, &td->tdm_list, node) {
+        used_count += tdm->is_used;
+    }
+    if (td->is_active || !used_count) {
         pthread_mutex_unlock(&td->lock);
         return;
     }
@@ -137,10 +149,10 @@ trdispatch_start(struct trdispatch *td, uint32_t dispatch_reason)
     td->is_active = td->can_trigger = 1;
     pthread_mutex_unlock(&td->lock);
 
-    // Register handle_trsync_state message parser for each mcu
-    struct trdispatch_mcu *tdm;
+    // Register handle_trsync_state message parser for each mcu in use
     list_for_each_entry(tdm, &td->tdm_list, node) {
-        serialqueue_add_fastreader(tdm->sq, &tdm->fr);
+        if (tdm->is_used)
+            serialqueue_add_fastreader(tdm->sq, &tdm->fr);
     }
 }
 
@@ -149,18 +161,23 @@ void __visible
 trdispatch_stop(struct trdispatch *td)
 {
     pthread_mutex_lock(&td->lock);
-    if (!td->is_active) {
-        pthread_mutex_unlock(&td->lock);
-        return;
-    }
+    int was_active = td->is_active;
     td->is_active = 0;
     pthread_mutex_unlock(&td->lock);
 
     // Unregister handle_trsync_state message parsers
     struct trdispatch_mcu *tdm;
-    list_for_each_entry(tdm, &td->tdm_list, node) {
-        serialqueue_rm_fastreader(tdm->sq, &tdm->fr);
+    if (was_active) {
+        list_for_each_entry(tdm, &td->tdm_list, node) {
+            if (tdm->is_used)
+                serialqueue_rm_fastreader(tdm->sq, &tdm->fr);
+        }
     }
+    pthread_mutex_lock(&td->lock);
+    list_for_each_entry(tdm, &td->tdm_list, node) {
+        tdm->is_used = 0;
+    }
+    pthread_mutex_unlock(&td->lock);
 }
 
 // Create a new 'struct trdispatch' object
@@ -211,7 +228,7 @@ trdispatch_mcu_alloc(struct trdispatch *td, struct serialqueue *sq
     return tdm;
 }
 
-// Setup for a trigger test
+// Setup an mcu to take part in the next trigger test
 void __visible
 trdispatch_mcu_setup(struct trdispatch_mcu *tdm
                      , uint64_t last_status_clock, uint64_t expire_clock
@@ -219,6 +236,7 @@ trdispatch_mcu_setup(struct trdispatch_mcu *tdm
 {
     struct trdispatch *td = tdm->td;
     pthread_mutex_lock(&td->lock);
+    tdm->is_used = 1;
     tdm->last_status_clock = last_status_clock;
     tdm->expire_clock = expire_clock;
     tdm->expire_ticks = expire_ticks;

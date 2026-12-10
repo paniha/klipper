@@ -189,6 +189,9 @@ class MCU_trsync:
         if stepper in self._steppers:
             return
         self._steppers.append(stepper)
+    def remove_stepper(self, stepper):
+        if stepper in self._steppers:
+            self._steppers.remove(stepper)
     def get_steppers(self):
         return list(self._steppers)
     def _build_config(self):
@@ -269,6 +272,8 @@ class MCU_trsync:
                                           reqclock=clock)
     def set_home_end_time(self, home_end_time):
         self._home_end_clock = self._mcu.print_time_to_clock(home_end_time)
+    def request_trigger(self):
+        self._trsync_trigger_cmd.send([self._oid, self.REASON_HOST_REQUEST])
     def stop(self):
         self._response_trsync.unregister()
         self._response_trsync = None
@@ -297,18 +302,30 @@ class TriggerDispatch:
         ffi_main, ffi_lib = chelper.get_ffi()
         self._trdispatch = ffi_main.gc(ffi_lib.trdispatch_alloc(), ffi_lib.free)
         self._trsyncs = [MCU_trsync(mcu, self._trdispatch)]
+        self._active = []
         self._logged_timeout = TRSYNC_TIMEOUT
         self._wanted_timeout = 0.
     def get_oid(self):
         return self._trsyncs[0].get_oid()
     def get_command_queue(self):
         return self._trsyncs[0].get_command_queue()
+    def _lookup_trsync(self, mcu):
+        for trsync in self._trsyncs:
+            if trsync.get_mcu() is mcu:
+                return trsync
+        trsync = MCU_trsync(mcu, self._trdispatch)
+        self._trsyncs.append(trsync)
+        return trsync
+    def prepare_stepper(self, stepper):
+        # Steppers may be attached after the mcus are configured (see
+        # remove_stepper()), but the trsync object for their mcu must be
+        # created beforehand
+        self._lookup_trsync(stepper.get_mcu())
+    def remove_stepper(self, stepper):
+        for trsync in self._trsyncs:
+            trsync.remove_stepper(stepper)
     def add_stepper(self, stepper):
-        trsyncs = {trsync.get_mcu(): trsync for trsync in self._trsyncs}
-        trsync = trsyncs.get(stepper.get_mcu())
-        if trsync is None:
-            trsync = MCU_trsync(stepper.get_mcu(), self._trdispatch)
-            self._trsyncs.append(trsync)
+        trsync = self._lookup_trsync(stepper.get_mcu())
         trsync.add_stepper(stepper)
         # Check for unsupported multi-mcu shared stepper rails
         sname = stepper.get_name()
@@ -324,11 +341,14 @@ class TriggerDispatch:
     def start(self, print_time):
         reactor = self._mcu.get_printer().get_reactor()
         self._trigger_completion = reactor.completion()
+        # The endstop's mcu and each mcu with a stepper to stop take part
+        self._active = active = [t for i, t in enumerate(self._trsyncs)
+                                 if not i or t.get_steppers()]
         expire_timeout = TRSYNC_SINGLE_MCU_TIMEOUT
-        if len(self._trsyncs) > 1:
+        if len(active) > 1:
             expire_timeout = self._calc_multi_mcu_timeout()
-        for i, trsync in enumerate(self._trsyncs):
-            report_offset = float(i) / len(self._trsyncs)
+        for i, trsync in enumerate(active):
+            report_offset = float(i) / len(active)
             trsync.start(print_time, report_offset,
                          self._trigger_completion, expire_timeout)
         etrsync = self._trsyncs[0]
@@ -340,7 +360,7 @@ class TriggerDispatch:
         # working link doesn't end the move with a communication timeout
         rtt = max(srtt + 4. * rttvar
                   for srtt, rttvar in [t.get_mcu().get_link_rtt()
-                                       for t in self._trsyncs])
+                                       for t in self._active])
         main_mcu = self._mcu.get_printer().lookup_object('mcu')
         max_timeout = main_mcu.get_trsync_timeout_max()
         self._wanted_timeout = max(TRSYNC_TIMEOUT, rtt / TRSYNC_LATENCY_SHARE)
@@ -354,7 +374,7 @@ class TriggerDispatch:
         # Hint for a communication timeout on a slow (but working) link
         main_mcu = self._mcu.get_printer().lookup_object('mcu')
         max_timeout = main_mcu.get_trsync_timeout_max()
-        if len(self._trsyncs) < 2 or self._wanted_timeout <= max_timeout:
+        if len(self._active) < 2 or self._wanted_timeout <= max_timeout:
             return ""
         return ("\nThe slowest link's measured round trip calls for a %.0fms"
                 " timeout (now %.0fms). See trsync_timeout_max in the [mcu]"
@@ -366,10 +386,13 @@ class TriggerDispatch:
         if self._mcu.is_fileoutput():
             self._trigger_completion.complete(True)
         self._trigger_completion.wait()
+    def request_stop(self):
+        # Stop the steppers now (as if the endstop triggered)
+        self._trsyncs[0].request_trigger()
     def stop(self):
         ffi_main, ffi_lib = chelper.get_ffi()
         ffi_lib.trdispatch_stop(self._trdispatch)
-        res = [trsync.stop() for trsync in self._trsyncs]
+        res = [trsync.stop() for trsync in self._active]
         err_res = [r for r in res if r >= MCU_trsync.REASON_COMMS_TIMEOUT]
         if err_res:
             return err_res[0]
@@ -392,6 +415,10 @@ class MCU_endstop:
         return self._oid
     def add_stepper(self, stepper):
         self._dispatch.add_stepper(stepper)
+    def prepare_stepper(self, stepper):
+        self._dispatch.prepare_stepper(stepper)
+    def remove_stepper(self, stepper):
+        self._dispatch.remove_stepper(stepper)
     def get_steppers(self):
         return self._dispatch.get_steppers()
     def _build_config(self):
@@ -424,6 +451,8 @@ class MCU_endstop:
              self._dispatch.get_oid(), MCU_trsync.REASON_ENDSTOP_HIT],
             reqclock=clock)
         return trigger_completion
+    def home_request_stop(self):
+        self._dispatch.request_stop()
     def home_wait(self, home_end_time):
         self._dispatch.wait_end(home_end_time)
         self._home_cmd.send([self._oid, 0, 0, 0, 0, 0, 0, 0])
