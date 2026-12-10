@@ -107,6 +107,10 @@ class RunoutPolicy:
                 config, 'insert_gcode')
         self.pause_delay = config.getfloat('pause_delay', .5, above=.0)
         self.event_delay = config.getfloat('event_delay', 3., minval=.0)
+        # Also run insert_gcode while the printer is busy ("Printing")
+        self.insert_while_printing = config.getboolean(
+            'insert_while_printing', False)
+        self.insert_during_print = False
         # Internal state
         self.min_event_systime = self.reactor.NEVER
         self.filament_present = False
@@ -134,10 +138,16 @@ class RunoutPolicy:
             self.printer.get_reactor().pause(eventtime + self.pause_delay)
         self._exec_gcode(pause_prefix, self.runout_gcode)
     def _insert_event_handler(self, eventtime):
-        self._exec_gcode("", self.insert_gcode)
-    def _exec_gcode(self, prefix, template):
+        # While printing, don't wait for the moves to finish (that would
+        # stall the print)
+        self._exec_gcode("", self.insert_gcode,
+                         wait=not self.insert_during_print)
+    def _exec_gcode(self, prefix, template, wait=True):
         try:
-            self.gcode.run_script(prefix + template.render() + "\nM400")
+            script = prefix + template.render()
+            if wait:
+                script += "\nM400"
+            self.gcode.run_script(script)
         except Exception:
             logging.exception("Script running error")
         self.min_event_systime = self.reactor.monotonic() + self.event_delay
@@ -157,12 +167,15 @@ class RunoutPolicy:
         is_printing = idle_timeout.get_status(now)["state"] == "Printing"
         # Perform filament action associated with status change (if any)
         if is_filament_present:
-            if not is_printing and self.insert_gcode is not None:
+            if ((not is_printing or self.insert_while_printing)
+                    and self.insert_gcode is not None):
                 # insert detected
                 self.min_event_systime = self.reactor.NEVER
+                self.insert_during_print = is_printing
                 logging.info(
-                    "Filament Sensor %s: insert event detected, Time %.2f" %
-                    (self.name, now))
+                    "Filament Sensor %s: insert event detected%s, Time %.2f"
+                    % (self.name, " (while printing)" if is_printing else "",
+                       now))
                 self.reactor.register_callback(self._insert_event_handler)
         elif is_printing and self.runout_gcode is not None:
             # runout detected

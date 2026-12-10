@@ -5373,6 +5373,14 @@ more information.
 #   detected. See docs/Command_Templates.md for G-Code format. The
 #   default is not to run any G-Code commands, which disables insert
 #   detection.
+#insert_while_printing: False
+#   Normally insert_gcode only runs while the printer is not busy
+#   (printer.idle_timeout.state is not "Printing"). If set to True it
+#   also runs while the printer is busy, between two lines of the
+#   print. It then runs without the M400 that normally follows it, so
+#   that it does not stop the print; keep it to commands that don't
+#   wait for the moves (such as SET_GCODE_VARIABLE, UPDATE_DELAYED_GCODE
+#   or a HOME_EXTRUDER ... SYNC=0). The default is False.
 #event_delay: 3.0
 #   The minimum amount of time in seconds to delay between events.
 #   Events triggered during this time period will be silently
@@ -5419,6 +5427,7 @@ switch_pin:
 #pause_on_runout:
 #runout_gcode:
 #insert_gcode:
+#insert_while_printing:
 #event_delay:
 #pause_delay:
 #   See the "filament_switch_sensor" section for a description of the
@@ -5498,6 +5507,7 @@ adc2:
 #pause_on_runout:
 #runout_gcode:
 #insert_gcode:
+#insert_while_printing:
 #event_delay:
 #pause_delay:
 #   See the "filament_switch_sensor" section for a description of the
