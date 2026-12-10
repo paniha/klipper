@@ -6,16 +6,36 @@
 import logging
 import stepper
 from kinematics import extruder
-from . import aux_motion
+from . import aux_motion, homing
+
+# Parse STOP_ON_ENDSTOP=[try_][inverted_](home|probe); returns
+# (is_probe, triggered, check_triggered)
+def parse_stop_on_endstop(printer, gcmd, cmd, value, allow_probe=True):
+    old_map = {'-2': 'try_inverted_home', '-1': 'inverted_home',
+               '1': 'home', '2': 'try_home'}.get(value)
+    if old_map is not None:
+        pconfig = printer.lookup_object('configfile')
+        pconfig.deprecate_gcode(cmd, "STOP_ON_ENDSTOP", value)
+        value = old_map
+    is_try = value.startswith('try_')
+    value = value[is_try*4:]
+    is_inverted = value.startswith('inverted_')
+    value = value[is_inverted*9:]
+    if value != "home" and (value != "probe" or not allow_probe):
+        raise gcmd.error("Unknown STOP_ON_ENDSTOP request")
+    return value == "probe", not is_inverted, not is_try
 
 # A stepper outside the main kinematics.  Its motion source is its own
 # move queue (MANUAL_STEPPER), an extra G-Code axis (GCODE_AXIS), or an
 # extruder it is synced to (SYNC_EXTRUDER_MOTION).  [extruder_stepper]
-# is a manual stepper that starts synced to an extruder.
+# is a manual stepper that starts synced to an extruder, and the stepper
+# of an [extruder] is one that starts synced to its own extruder
+# ('own_extruder').
 class ManualStepper(aux_motion.AuxAxisMotion):
-    def __init__(self, config, default_extruder=None):
+    def __init__(self, config, default_extruder=None, own_extruder=False):
         self.printer = config.get_printer()
         self.name = config.get_name()
+        stepper_name = self.name.split()[-1]
         if config.get('endstop_pin', None) is not None:
             self.can_home = True
             rail = stepper.LookupRail(
@@ -41,11 +61,23 @@ class ManualStepper(aux_motion.AuxAxisMotion):
         self.extruder_stepper = None
         if len(self.steppers) == 1:
             self.extruder_stepper = extruder.ExtruderStepper(
-                config, mcu_stepper=self.steppers[0], aux_stepper=self)
-        if default_extruder is None:
+                config, mcu_stepper=self.steppers[0], aux_stepper=self,
+                own_extruder=own_extruder)
+        if default_extruder is None and not own_extruder:
             default_extruder = config.get('extruder', None)
         self.start_extruder = default_extruder
         self.sync_start = (0., 0.)
+        # Homing to an extruder endstop (see extruder_endstop.py)
+        self.homing_speed = config.getfloat('homing_speed', self.velocity,
+                                            above=0.)
+        self.own_endstop = None
+        if self.can_home and self.extruder_stepper is not None:
+            mcu_endstop, endstop_name = rail.get_endstops()[0]
+            if hasattr(mcu_endstop, 'prepare_stepper'):
+                endstops = self.printer.load_object(config,
+                                                    'extruder_endstop')
+                self.own_endstop = endstops.add_endstop(
+                    config, stepper_name, mcu_endstop, endstop_name)
         self.printer.register_event_handler("klippy:connect",
                                             self._handle_connect)
         # Registered with toolhead as an axtra axis
@@ -53,11 +85,19 @@ class ManualStepper(aux_motion.AuxAxisMotion):
         self.instant_corner_v = 0.
         self.gaxis_limit_velocity = self.gaxis_limit_accel = 0.
         # Register commands
-        stepper_name = self.name.split()[1]
         gcode = self.printer.lookup_object('gcode')
         gcode.register_mux_command('MANUAL_STEPPER', "STEPPER",
                                    stepper_name, self.cmd_MANUAL_STEPPER,
                                    desc=self.cmd_MANUAL_STEPPER_help)
+        if self.extruder_stepper is not None:
+            gcode.register_mux_command("HOME_EXTRUDER", "EXTRUDER",
+                                       stepper_name, self.cmd_HOME_EXTRUDER,
+                                       desc=self.cmd_HOME_EXTRUDER_help)
+            if own_extruder and stepper_name == 'extruder':
+                gcode.register_mux_command(
+                    "HOME_EXTRUDER", "EXTRUDER", None,
+                    self.cmd_default_HOME_EXTRUDER,
+                    desc=self.cmd_HOME_EXTRUDER_help)
     def _handle_connect(self):
         if self.start_extruder:
             self.extruder_stepper.sync_to_extruder(self.start_extruder)
@@ -100,18 +140,121 @@ class ManualStepper(aux_motion.AuxAxisMotion):
         stepper_names = [s.get_name() for s in self.steppers]
         stepper_enable = self.printer.lookup_object('stepper_enable')
         stepper_enable.set_motors_enable(stepper_names, enable)
-    def do_homing_move(self, movepos, speed, accel,
-                       probe_pos, triggered, check_trigger):
-        if not self.can_home:
+    # Homing
+    def _lookup_endstop(self, endstop_name):
+        # The named extruder endstop, else the stepper's own endstop (None
+        # for an own endstop that only this stepper can use)
+        if endstop_name is not None:
+            endstops = self.printer.lookup_object('extruder_endstop', None)
+            if endstops is None:
+                raise self.printer.command_error(
+                    "Unknown extruder endstop '%s'" % (endstop_name,))
+            return endstops.lookup_endstop(endstop_name)
+        if self.own_endstop is None and not self.can_home:
             raise self.printer.command_error(
                 "No endstop for this manual stepper")
+        return self.own_endstop
+    def _homing_move(self, owner, endstops, movepos, speed,
+                     probe_pos, triggered, check_trigger):
+        self.last_home_triggered = False
+        self.last_home_distance = 0.
+        hmove = homing.HomingMove(self.printer, endstops, owner)
+        hmove.check_probe_skew = owner is self
+        try:
+            return hmove.homing_move([movepos, 0., 0., 0.], speed,
+                                     probe_pos=probe_pos, triggered=triggered,
+                                     check_triggered=check_trigger)
+        except self.printer.command_error:
+            if self.printer.is_shutdown():
+                raise self.printer.command_error(
+                    "Homing failed due to printer shutdown")
+            raise
+        finally:
+            # Record how far the stepper moved up to the trigger
+            self.last_home_triggered = bool(hmove.trigger_times)
+            stepper = self.steppers[0]
+            for sp in hmove.stepper_positions:
+                if sp.stepper is stepper and sp.trig_pos is not None:
+                    self.last_home_distance = (
+                        (sp.trig_pos - sp.start_pos) * stepper.get_step_dist())
+    def do_homing_move(self, movepos, speed, accel,
+                       probe_pos, triggered, check_trigger, endstop=None):
+        if endstop is None:
+            endstop = self._lookup_endstop(None)
         self.homing_accel = accel
-        pos = [movepos, 0., 0., 0.]
-        endstops = self.rail.get_endstops()
-        phoming = self.printer.lookup_object('homing')
-        phoming.manual_home(self, endstops, pos, speed,
-                            probe_pos, triggered, check_trigger)
+        if endstop is None:
+            self._homing_move(self, self.rail.get_endstops(), movepos, speed,
+                              probe_pos, triggered, check_trigger)
+        else:
+            endstop.attach(self.steppers)
+            try:
+                self._homing_move(self, endstop.get_endstops(), movepos,
+                                  speed, probe_pos, triggered, check_trigger)
+            finally:
+                endstop.detach()
         self.sync_print_time()
+    def _home_motion_queue(self, pextruder, distance, speed, accel, endstop,
+                           triggered, check_trigger):
+        # Move the extruder and every stepper synced to it
+        motion = extruder.ExtruderQueueMotion(pextruder, self.steppers[0],
+                                              accel)
+        endstop.attach(motion.get_steppers())
+        try:
+            toolhead = self.printer.lookup_object('toolhead')
+            toolhead.flush_step_generation()
+            movepos = pextruder.get_motor_position() + distance
+            self._homing_move(motion, endstop.get_endstops(), movepos, speed,
+                              True, triggered, check_trigger)
+        finally:
+            endstop.detach()
+    def _check_move_range(self, gcmd, movepos):
+        if ((self.pos_min is not None and movepos < self.pos_min)
+            or (self.pos_max is not None and movepos > self.pos_max)):
+            raise gcmd.error("Move out of range")
+    def get_kind(self):
+        if self.extruder_stepper is not None:
+            return self.extruder_stepper.kind
+        return "Stepper"
+    cmd_HOME_EXTRUDER_help = (
+        "Move an extruder stepper (and what moves with it) until an endstop"
+        " triggers")
+    def cmd_default_HOME_EXTRUDER(self, gcmd):
+        pextruder = self.printer.lookup_object('toolhead').get_extruder()
+        es = getattr(pextruder, 'extruder_stepper', None)
+        if es is None or es.aux_stepper is None:
+            raise gcmd.error("Active extruder does not have a stepper")
+        es.aux_stepper.cmd_HOME_EXTRUDER(gcmd)
+    def cmd_HOME_EXTRUDER(self, gcmd):
+        distance = gcmd.get_float('DISTANCE')
+        if not distance:
+            raise gcmd.error("DISTANCE must not be zero")
+        speed = gcmd.get_float('SPEED', self.homing_speed, above=0.)
+        accel = gcmd.get_float('ACCEL', self.accel, minval=0.)
+        is_probe, triggered, check_trigger = parse_stop_on_endstop(
+            self.printer, gcmd, "HOME_EXTRUDER",
+            gcmd.get('STOP_ON_ENDSTOP', 'home'), allow_probe=False)
+        sname = self.name.split()[-1]
+        endstop = self._lookup_endstop(gcmd.get('ENDSTOP', None))
+        if endstop is None:
+            raise gcmd.error("The endstop of '%s' can not be used by"
+                             " HOME_EXTRUDER" % (sname,))
+        pextruder = self.extruder_stepper.extruder
+        if pextruder is not None:
+            self._home_motion_queue(pextruder, distance, speed, accel,
+                                    endstop, triggered, check_trigger)
+        else:
+            if self.axis_gcode_id is not None:
+                raise gcmd.error("Must unregister from gcode axis first")
+            movepos = self.commanded_pos + distance
+            self._check_move_range(gcmd, movepos)
+            self.do_homing_move(movepos, speed, accel, True, triggered,
+                                check_trigger, endstop)
+        state = "triggered"
+        if not self.last_home_triggered:
+            state = "not triggered"
+        gcmd.respond_info("%s '%s' homing: endstop '%s' %s after %.3fmm"
+                          % (self.get_kind(), sname, endstop.name, state,
+                             self.last_home_distance))
     cmd_MANUAL_STEPPER_help = "Command a manually configured stepper"
     def cmd_MANUAL_STEPPER(self, gcmd):
         synced = self.synced_extruder()
@@ -135,31 +278,16 @@ class ManualStepper(aux_motion.AuxAxisMotion):
         accel = gcmd.get_float('ACCEL', self.accel, minval=0.)
         homing_move = gcmd.get('STOP_ON_ENDSTOP', None)
         if homing_move is not None:
-            old_map = {'-2': 'try_inverted_home', '-1': 'inverted_home',
-                       '1': 'home', '2': 'try_home'}.get(homing_move)
-            if old_map is not None:
-                pconfig = self.printer.lookup_object('configfile')
-                pconfig.deprecate_gcode("MANUAL_STEPPER", "STOP_ON_ENDSTOP",
-                                        homing_move)
-                homing_move = old_map
-            is_try = homing_move.startswith('try_')
-            homing_move = homing_move[is_try*4:]
-            is_inverted = homing_move.startswith('inverted_')
-            homing_move = homing_move[is_inverted*9:]
-            if homing_move not in ["probe", "home"]:
-                raise gcmd.error("Unknown STOP_ON_ENDSTOP request")
-            is_probe = (homing_move == "probe")
+            is_probe, triggered, check_trigger = parse_stop_on_endstop(
+                self.printer, gcmd, "MANUAL_STEPPER", homing_move)
             movepos = gcmd.get_float('MOVE')
-            if ((self.pos_min is not None and movepos < self.pos_min)
-                or (self.pos_max is not None and movepos > self.pos_max)):
-                raise gcmd.error("Move out of range")
-            self.do_homing_move(movepos, speed, accel,
-                                is_probe, not is_inverted, not is_try)
+            self._check_move_range(gcmd, movepos)
+            endstop = self._lookup_endstop(gcmd.get('ENDSTOP', None))
+            self.do_homing_move(movepos, speed, accel, is_probe, triggered,
+                                check_trigger, endstop)
         elif gcmd.get_float('MOVE', None) is not None:
             movepos = gcmd.get_float('MOVE')
-            if ((self.pos_min is not None and movepos < self.pos_min)
-                or (self.pos_max is not None and movepos > self.pos_max)):
-                raise gcmd.error("Move out of range")
+            self._check_move_range(gcmd, movepos)
             sync = gcmd.get_int('SYNC', 1)
             self.do_move(movepos, speed, accel, sync)
         elif gcmd.get_int('SYNC', 0):

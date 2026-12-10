@@ -464,6 +464,40 @@ The following commands are available if an
 [extruder](Config_Reference.md#extruder) config sections, this command
 changes the active hotend.
 
+#### HOME_EXTRUDER
+`HOME_EXTRUDER [EXTRUDER=<config_name>] DISTANCE=<distance>
+[SPEED=<speed>] [ACCEL=<accel>] [ENDSTOP=<name>]
+[STOP_ON_ENDSTOP=<check_type>]`: Move an extruder stepper
+(the stepper of an [extruder](Config_Reference.md#extruder), or an
+[extruder_stepper](Config_Reference.md#extruder_stepper) or
+[manual_stepper](Config_Reference.md#manual_stepper)) up to DISTANCE
+(in mm; the sign gives the direction) and stop when an endstop
+triggers. EXTRUDER defaults to the stepper of the active extruder.
+ENDSTOP selects the switch: an
+[extruder_endstop](Config_Reference.md#extruder_endstop), or the
+endstop_pin of the extruder, extruder_stepper or manual_stepper of
+that name; the default is the stepper's own endstop_pin.
+STOP_ON_ENDSTOP is `home` (the default), `try_home`, `inverted_home`
+or `try_inverted_home`, as for MANUAL_STEPPER. SPEED defaults to the
+stepper's homing_speed and ACCEL to its accel. The response reports
+how far the stepper moved before the endstop triggered, and the
+`last_home_triggered` and `last_home_distance` status fields of the
+stepper hold the result.
+
+What moves depends on the stepper:
+- If it is synced to an extruder (as an extruder's own stepper
+  normally is), the extruder's motion queue moves: the extruder's
+  stepper and every stepper synced to it move together and all stop
+  when the endstop triggers. The G-Code E position does not change
+  (as with FORCE_MOVE); the motors are then ahead of (or behind) it by
+  the distance moved, so absolute extrusion and G92 offsets are not
+  disturbed.
+- If it is unsynced, only that stepper moves, and its manual position
+  (see MANUAL_STEPPER) changes by the distance moved.
+
+Neither case checks min_extrude_temp or max_extrude_only_distance, and
+pressure advance is not applied to the move.
+
 #### SET_FLOW_MULTIPLIERS
 `SET_FLOW_MULTIPLIERS [EXTRUDER=<config_name>]
 [MULTIPLIERS=<flow>:<multiplier>[,<flow>:<multiplier>...]]`: Set the
@@ -516,11 +550,13 @@ config section). If MOTION_QUEUE is an empty string then the stepper
 will be desynchronized from all extruder movement.
 
 EXTRUDER may also name a
-[manual_stepper](Config_Reference.md#manual_stepper). A manual stepper
-or extruder_stepper that is desynchronized returns to its own motion
-and can be moved with `MANUAL_STEPPER`; its manual position continues
-from where it was synced, plus the distance the extruder moved it.
-While synced, `MANUAL_STEPPER` only accepts `ENABLE`.
+[manual_stepper](Config_Reference.md#manual_stepper). A manual
+stepper, extruder_stepper or extruder stepper that is desynchronized
+returns to its own motion and can be moved with `MANUAL_STEPPER`
+(`MANUAL_STEPPER STEPPER=extruder` for the stepper of an
+`[extruder]`); its manual position continues from where it was synced,
+plus the distance the extruder moved it. While synced,
+`MANUAL_STEPPER` only accepts `ENABLE`.
 
 #### SET_STEPPER_ROTATION_DISTANCE
 `SET_STEPPER_ROTATION_DISTANCE STEPPER=<name> [DISTANCE=<distance>]`:
@@ -1139,6 +1175,9 @@ specified then the move will end early if an endstop event occurs. The
 * `try_probe`, `try_inverted_probe`, `try_home`, `try_inverted_home`:
   As above, but no error will be reported if the movement fully
   completes without an endstop event stopping the move early.
+
+`ENDSTOP=<name>` selects another switch than the stepper's own
+endstop_pin (see HOME_EXTRUDER).
 
 `MANUAL_STEPPER STEPPER=config_name GCODE_AXIS=[A-Z]
 [LIMIT_VELOCITY=<velocity>] [LIMIT_ACCEL=<accel>]

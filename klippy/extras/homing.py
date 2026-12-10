@@ -75,6 +75,12 @@ class HomingMove:
             toolhead = printer.lookup_object('toolhead')
         self.toolhead = toolhead
         self.stepper_positions = []
+        # Trigger time of each endstop that triggered (by endstop name)
+        self.trigger_times = {}
+        # Steppers that share one position but differ in step distance
+        # (such as an extruder and the steppers synced to it) do not stop
+        # at exactly the same place, so they skip the probe skew check
+        self.check_probe_skew = True
     def get_mcu_endstops(self):
         return [es for es, name in self.endstops]
     def _calc_endstop_rate(self, mcu_endstop, movepos, speed):
@@ -132,7 +138,7 @@ class HomingMove:
         except self.printer.command_error as e:
             error = "Error during homing move: %s" % (str(e),)
         # Wait for endstops to trigger
-        trigger_times = {}
+        self.trigger_times = trigger_times = {}
         move_end_print_time = self.toolhead.get_last_move_time()
         for mcu_endstop, name in self.endstops:
             try:
@@ -161,7 +167,7 @@ class HomingMove:
             if trig_steps != halt_steps:
                 haltpos = self.calc_toolhead_pos(kin_spos, halt_steps)
             self.toolhead.set_position(haltpos)
-            if probe_pos and not aborted:
+            if probe_pos and not aborted and self.check_probe_skew:
                 for sp in self.stepper_positions:
                     sp.verify_no_probe_skew(haltpos)
         else:

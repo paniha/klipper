@@ -1021,6 +1021,26 @@ filament_diameter:
 #   "G1 E50 F<speed>"), weigh each result, and use the expected weight
 #   divided by the measured weight at each flow. The default is to
 #   not change the extrusion.
+#endstop_pin:
+#   Endstop switch (for example a filament switch) that HOME_EXTRUDER
+#   moves the extruder to. While the extruder's stepper is synced to
+#   the extruder (the normal case), HOME_EXTRUDER moves it together
+#   with every extruder_stepper synced to the extruder, and all of
+#   them stop when the switch triggers. Other extruder steppers can
+#   home to this switch with ENDSTOP=extruder. The switch is reported
+#   by QUERY_ENDSTOPS. The default is to not use an endstop.
+#homing_speed:
+#   The default SPEED (in mm/s) of HOME_EXTRUDER. The default is the
+#   velocity.
+#velocity: 5
+#accel: 0
+#   The default SPEED (in mm/s) and ACCEL (in mm/s^2) of MANUAL_STEPPER
+#   moves of the extruder's stepper, and the default ACCEL of
+#   HOME_EXTRUDER. The extruder's stepper is a manual stepper that
+#   starts synced to its extruder: after "SYNC_EXTRUDER_MOTION
+#   EXTRUDER=extruder MOTION_QUEUE=" it can be moved on its own with
+#   MANUAL_STEPPER STEPPER=extruder, until it is synced again with
+#   MOTION_QUEUE=extruder. The defaults are 5mm/s and no acceleration.
 #
 # The remaining variables describe the extruder heater.
 heater_pin:
@@ -2737,16 +2757,18 @@ extruder (one may define any number of sections with an
 [manual_stepper](#manual_stepper) that starts synced to its extruder:
 after `SYNC_EXTRUDER_MOTION EXTRUDER=<name> MOTION_QUEUE=` it can be
 moved with `MANUAL_STEPPER`, and it accepts the manual_stepper
-`velocity` and `accel` options.
+`velocity`, `accel`, `endstop_pin` and `homing_speed` options (see
+HOME_EXTRUDER for homing it alone or together with its extruder).
 
 See the [command reference](G-Codes.md#extruder) for more information.
 
 ```
 [extruder_stepper my_extra_stepper]
-extruder:
-#   The extruder this stepper is synchronized to. If this is set to an
-#   empty string then the stepper will not be synchronized to an
-#   extruder. This parameter must be provided.
+#extruder:
+#   The extruder this stepper is synchronized to. If this is not set
+#   (or set to an empty string) then the stepper starts unsynced and
+#   moves with MANUAL_STEPPER until it is synced. The default is to
+#   not sync it.
 #step_pin:
 #dir_pin:
 #enable_pin:
@@ -2789,7 +2811,12 @@ starts synced to that extruder.
 #endstop_pin:
 #   Endstop switch detection pin. If specified, then one may perform
 #   "homing moves" by adding a STOP_ON_ENDSTOP parameter to
-#   MANUAL_STEPPER movement commands.
+#   MANUAL_STEPPER movement commands, or with HOME_EXTRUDER. Other
+#   manual steppers, extruder steppers and extruders can home to this
+#   switch too, with ENDSTOP=<name of this stepper>.
+#homing_speed:
+#   The default SPEED (in mm/s) of HOME_EXTRUDER. The default is the
+#   velocity.
 #position_min:
 #position_max:
 #   The minimum and maximum position the stepper can be commanded to
@@ -2797,6 +2824,30 @@ starts synced to that extruder.
 #   past the given position. Note that these limits do not prevent
 #   setting an arbitrary position with the `MANUAL_STEPPER
 #   SET_POSITION=x` command. The default is to not enforce a limit.
+```
+
+### [extruder_endstop]
+
+A switch that extruder steppers can home to (one may define any number
+of sections with an "extruder_endstop" prefix), for example a filament
+sensor at a gate of a filament changer. Select it with
+`ENDSTOP=<name>` in HOME_EXTRUDER or in a MANUAL_STEPPER homing move.
+The name must differ from the names of the extruders and extruder
+steppers. The switch is reported by QUERY_ENDSTOPS as
+"extruder_endstop <name>". The pin may also be used by one
+gcode_button or filament sensor (with the same pull-up and inversion).
+
+An endstop can stop any extruder stepper, on any micro-controller, so
+each endstop for extruder homing (this section, and the endstop_pin of
+an extruder, extruder_stepper or manual_stepper) gets a trigger object
+on each micro-controller with an extruder stepper. A homing move only
+involves the micro-controllers whose steppers move (and the one with
+the switch).
+
+```
+[extruder_endstop my_gate]
+endstop_pin:
+#   Endstop switch detection pin. This parameter must be provided.
 ```
 
 ## Custom heaters and sensors

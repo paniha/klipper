@@ -98,6 +98,9 @@ class AuxAxisMotion(MotionOwner):
         self.next_cmd_time = 0.
         self.commanded_pos = 0.
         self.homing_accel = 0.
+        # Results of the last homing move
+        self.last_home_triggered = False
+        self.last_home_distance = 0.
     def sync_print_time(self):
         toolhead = self.printer.lookup_object('toolhead')
         print_time = toolhead.get_last_move_time()
@@ -128,6 +131,9 @@ class AuxAxisMotion(MotionOwner):
             self.queue.note_activity(self.next_cmd_time)
         if sync:
             self.sync_print_time()
+    def get_homing_status(self):
+        return {'last_home_triggered': self.last_home_triggered,
+                'last_home_distance': self.last_home_distance}
     # MotionOwner interface (used by homing)
     def flush_step_generation(self):
         toolhead = self.printer.lookup_object('toolhead')

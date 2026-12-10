@@ -5,6 +5,7 @@
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import copy, math, logging
 import stepper, chelper
+from extras.aux_motion import calc_move_time
 
 ######################################################################
 # Pressure advance models
@@ -114,13 +115,31 @@ PA_SMOOTHER_COEFFS = [15./8., 0., -15., 0., 30.]
 # Extruder steppers
 ######################################################################
 
+# All ExtruderStepper objects (of [extruder], [extruder_stepper] and
+# [manual_stepper] sections)
+def lookup_extruder_steppers(printer):
+    res = []
+    for name, obj in printer.lookup_objects():
+        es = getattr(obj, 'extruder_stepper', None)
+        if isinstance(es, ExtruderStepper) and es not in res:
+            res.append(es)
+    return res
+
 # Extruder motion for a stepper.  With 'aux_stepper' set (a
 # manual_stepper), the stepper is shared: it moves on its own until
 # synced to an extruder, and returns to its own motion when unsynced.
+# The stepper of an [extruder] is such a stepper too ('own_extruder'),
+# synced to its own extruder from the start.
 class ExtruderStepper:
-    def __init__(self, config, mcu_stepper=None, aux_stepper=None):
+    def __init__(self, config, mcu_stepper=None, aux_stepper=None,
+                 own_extruder=False):
         self.printer = config.get_printer()
         self.name = config.get_name().split()[-1]
+        self.own_extruder = own_extruder
+        # How messages refer to the stepper
+        self.kind = "Stepper"
+        if aux_stepper is None or own_extruder:
+            self.kind = "Extruder"
         self.pressure_advance = self.pressure_advance_smooth_time = 0.
         self.pa_model = config.getchoice('pressure_advance_model', PA_MODELS,
                                          'linear')(config)
@@ -191,12 +210,23 @@ class ExtruderStepper:
             sts.update(self.pa_model.get_status())
             sts['pressure_advance_model'] = self.pa_model.name
             sts['time_offset'] = self.time_offset
+        if self.aux_stepper is not None:
+            sts.update(self.aux_stepper.get_homing_status())
         return sts
     def needs_smoothed_model(self):
         return self.pa_model.name != 'linear' or bool(self.time_offset)
     def find_past_position(self, print_time):
         mcu_pos = self.stepper.get_past_mcu_position(print_time)
         return self.stepper.mcu_to_commanded_position(mcu_pos)
+    # Follow the extruder from the start (for the stepper of an
+    # [extruder], at config time)
+    def start_synced(self, extruder):
+        self.aux_stepper.note_extruder_sync(extruder.get_motor_position())
+        self.extruder = extruder
+        self.motion_queue = extruder.get_name()
+        extruder.note_stepper_sync(self)
+        if self.needs_smoothed_model():
+            extruder.use_smoothed_model()
     def sync_to_extruder(self, extruder_name):
         if (not extruder_name and self.extruder is None
                 and self.motion_queue is None):
@@ -251,6 +281,14 @@ class ExtruderStepper:
         self.stepper.set_trapq(extruder.get_trapq())
         if self.connected:
             self._apply_smoothed()
+    # Callback from PrinterExtruder when its motor position is redefined
+    # (the caller must flush step generation first)
+    def set_extruder_position(self, extruder):
+        if extruder.smoothed:
+            self.stepper.set_position(extruder.e_shares)
+        else:
+            self.stepper.set_position([extruder.get_motor_position(),
+                                       0., 0.])
     # Smoothed extruder model (see PrinterExtruder)
     def _get_axis_smoother(self, axis):
         if axis != 'z':
@@ -412,9 +450,8 @@ class ExtruderStepper:
         invert_dir, orig_invert_dir = self.stepper.get_dir_inverted()
         if invert_dir != orig_invert_dir:
             rotation_dist = -rotation_dist
-        kind = "Extruder" if self.aux_stepper is None else "Stepper"
         gcmd.respond_info("%s '%s' rotation distance set to %0.6f"
-                          % (kind, self.name, rotation_dist))
+                          % (self.kind, self.name, rotation_dist))
     cmd_SYNC_EXTRUDER_MOTION_help = "Set extruder stepper motion queue"
     def cmd_SYNC_EXTRUDER_MOTION(self, gcmd):
         ename = gcmd.get('MOTION_QUEUE')
@@ -457,6 +494,48 @@ class FlowMultipliers:
             if flow <= f2:
                 return m1 + (m2 - m1) * (flow - f1) / (f2 - f1)
         return points[-1][1]
+
+# Motion owner (see aux_motion.MotionOwner) for homing an extruder's
+# motion queue: the extruder's stepper and every stepper synced to it
+# move together and stop together.  The G-Code E position does not
+# change; the motors end up ahead of (or behind) it by the distance
+# moved, as with the flow multipliers.
+class ExtruderQueueMotion:
+    def __init__(self, extruder, ref_stepper, accel):
+        self.printer = extruder.printer
+        self.toolhead = self.printer.lookup_object('toolhead')
+        self.motion_queuing = self.printer.lookup_object('motion_queuing')
+        self.extruder = extruder
+        self.steppers = [es.stepper for es in extruder.synced_steppers]
+        self.ref_name = ref_stepper.get_name()
+        self.accel = accel
+    def flush_step_generation(self):
+        self.toolhead.flush_step_generation()
+    def get_position(self):
+        return [self.extruder.get_motor_position(), 0., 0., 0.]
+    def set_position(self, newpos, homing_axes=""):
+        self.toolhead.flush_step_generation()
+        self.extruder.set_motor_position(newpos[0])
+    def get_last_move_time(self):
+        return self.toolhead.get_last_move_time()
+    def dwell(self, delay):
+        self.toolhead.dwell(delay)
+    def drip_move(self, newpos, speed, drip_completion):
+        # Start after the step generation window of earlier extrusion
+        self.toolhead.dwell(self.motion_queuing.get_kin_flush_delay())
+        start_time = self.toolhead.get_last_move_time()
+        end_time = self.extruder.queue_manual_move(start_time, newpos[0],
+                                                   speed, self.accel)
+        self.motion_queuing.drip_update_time(start_time, end_time,
+                                             drip_completion)
+        # Drop the part of the move after the stop
+        self.motion_queuing.wipe_trapq(self.extruder.get_trapq())
+    def get_kinematics(self):
+        return self
+    def get_steppers(self):
+        return list(self.steppers)
+    def calc_position(self, stepper_positions):
+        return [stepper_positions[self.ref_name], 0., 0.]
 
 # Tracking for hotend heater, extrusion motion queue, and extruder stepper
 class PrinterExtruder:
@@ -515,16 +594,16 @@ class PrinterExtruder:
         self.trapq = self.motion_queuing.allocate_trapq()
         self.trapq_append = self.motion_queuing.lookup_trapq_append()
         # Setup extruder stepper
+        # Setup extruder stepper (a manual stepper synced to this extruder,
+        # so that it can also be moved and homed on its own)
         self.extruder_stepper = None
         if (config.get('step_pin', None) is not None
             or config.get('dir_pin', None) is not None
             or config.get('rotation_distance', None) is not None):
-            self.extruder_stepper = ExtruderStepper(config)
-            self.extruder_stepper.stepper.set_trapq(self.trapq)
-            self.extruder_stepper.extruder = self
-            self.synced_steppers.append(self.extruder_stepper)
-            if self.extruder_stepper.needs_smoothed_model():
-                self.use_smoothed_model()
+            from extras import manual_stepper
+            mstepper = manual_stepper.ManualStepper(config, own_extruder=True)
+            self.extruder_stepper = mstepper.extruder_stepper
+            self.extruder_stepper.start_synced(self)
         # Register commands
         gcode = self.printer.lookup_object('gcode')
         if self.name == 'extruder':
@@ -542,9 +621,47 @@ class PrinterExtruder:
                                        None,
                                        self.cmd_default_SET_FLOW_MULTIPLIERS)
     # Position of the extruder motion queue: the G-Code position plus the
-    # effect of the flow multipliers
+    # effect of the flow multipliers and of homing moves
     def get_motor_position(self):
         return self.last_position + self.motor_offset
+    # Redefine the motor position without changing the G-Code position
+    # (the caller must flush step generation first)
+    def set_motor_position(self, pos):
+        self.motor_offset = pos - self.last_position
+        if self.smoothed:
+            self.e_shares[2] = pos - self.e_shares[0] - self.e_shares[1]
+            coord = self.e_shares
+        else:
+            coord = [pos, 0., 0.]
+        toolhead = self.printer.lookup_object('toolhead')
+        ffi_main, ffi_lib = chelper.get_ffi()
+        ffi_lib.trapq_set_position(self.trapq, toolhead.get_last_move_time(),
+                                   coord[0], coord[1], coord[2])
+        for es in self.synced_steppers:
+            es.set_extruder_position(self)
+    # Queue a move of the motion queue that is not a G-Code move (for
+    # homing); returns the end time.  The caller must flush the toolhead
+    # lookahead first and set the new position afterwards.
+    def queue_manual_move(self, print_time, end_pos, speed, accel):
+        self.moves_queued = True
+        start_pos = self.get_motor_position()
+        axis_r, accel_t, cruise_t, cruise_v = calc_move_time(
+            end_pos - start_pos, speed, accel)
+        with self.motion_queuing.motion_lock():
+            if self.smoothed:
+                # Extrude-only share (no pressure advance)
+                pos = self.e_shares
+                self.trapq_append(self.trapq, print_time,
+                                  accel_t, cruise_t, accel_t,
+                                  pos[0], pos[1], pos[2], 0., 0., axis_r,
+                                  0., cruise_v, accel)
+            else:
+                # Signed velocity in x, pressure advance flag (y) off
+                self.trapq_append(self.trapq, print_time,
+                                  accel_t, cruise_t, accel_t,
+                                  start_pos, 0., 0., 1., 0., 0.,
+                                  0., cruise_v * axis_r, accel * axis_r)
+        return print_time + accel_t + cruise_t + accel_t
     # Steppers following this extruder
     def note_stepper_sync(self, extruder_stepper):
         if extruder_stepper not in self.synced_steppers:

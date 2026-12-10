@@ -6,7 +6,7 @@
 from . import manual_stepper
 
 # [extruder_stepper] is a manual stepper that starts synced to the
-# extruder named in its 'extruder' option
+# extruder named in its 'extruder' option (if any)
 def load_config_prefix(config):
-    return manual_stepper.ManualStepper(config,
-                                        default_extruder=config.get('extruder'))
+    return manual_stepper.ManualStepper(
+        config, default_extruder=config.get('extruder', ''))

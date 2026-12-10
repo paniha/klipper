@@ -149,7 +149,16 @@ The following information is available for extruder_stepper objects (as well as
 - `smooth_time`: The current pressure advance smooth time.
 - `motion_queue`: The name of the extruder that this extruder stepper is
   currently synchronized to.  This is reported as `None` if the extruder stepper
-  is not currently associated with an extruder.
+  is not currently associated with an extruder. The stepper of an extruder
+  reports the extruder's own name while synced to it.
+- `last_home_triggered`: Whether the endstop triggered during the last
+  [HOME_EXTRUDER](G-Codes.md#home_extruder) or MANUAL_STEPPER homing move of
+  this stepper.
+- `last_home_distance`: How far (in mm) that homing move moved the stepper up
+  to the trigger (or up to the end of the move if the endstop did not trigger).
+
+The same fields are available in
+[manual_stepper](Config_Reference.md#manual_stepper) objects.
 
 ## fan
 
