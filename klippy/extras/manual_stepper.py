@@ -233,13 +233,19 @@ class ManualStepper(aux_motion.AuxAxisMotion):
         is_probe, triggered, check_trigger = parse_stop_on_endstop(
             self.printer, gcmd, "HOME_EXTRUDER",
             gcmd.get('STOP_ON_ENDSTOP', 'home'), allow_probe=False)
+        sync = gcmd.get_int('SYNC', 1)
         sname = self.name.split()[-1]
+        self.wait_background()
         endstop = self._lookup_endstop(gcmd.get('ENDSTOP', None))
         if endstop is None:
             raise gcmd.error("The endstop of '%s' can not be used by"
                              " HOME_EXTRUDER" % (sname,))
         pextruder = self.extruder_stepper.extruder
         if pextruder is not None:
+            if not sync:
+                raise gcmd.error(
+                    "SYNC=0 homing needs an unsynced stepper ('%s' moves"
+                    " with extruder '%s')" % (sname, pextruder.get_name()))
             self._home_motion_queue(pextruder, distance, speed, accel,
                                     endstop, triggered, check_trigger)
         else:
@@ -247,6 +253,13 @@ class ManualStepper(aux_motion.AuxAxisMotion):
                 raise gcmd.error("Must unregister from gcode axis first")
             movepos = self.commanded_pos + distance
             self._check_move_range(gcmd, movepos)
+            if not sync:
+                self.start_background_homing(endstop, movepos, speed, accel,
+                                             True, triggered, check_trigger)
+                gcmd.respond_info("%s '%s' homing to endstop '%s' in the"
+                                  " background" % (self.get_kind(), sname,
+                                                   endstop.name))
+                return
             self.do_homing_move(movepos, speed, accel, True, triggered,
                                 check_trigger, endstop)
         state = "triggered"
@@ -264,6 +277,8 @@ class ManualStepper(aux_motion.AuxAxisMotion):
                 "Stepper is synced to '%s'; run SYNC_EXTRUDER_MOTION "
                 "EXTRUDER=%s MOTION_QUEUE= first"
                 % (synced, self.name.split()[-1]))
+        # Commands for the stepper wait for its background homing move
+        self.wait_background()
         if gcmd.get('GCODE_AXIS', None) is not None:
             return self.command_with_gcode_axis(gcmd)
         if self.axis_gcode_id is not None:
@@ -283,6 +298,14 @@ class ManualStepper(aux_motion.AuxAxisMotion):
             movepos = gcmd.get_float('MOVE')
             self._check_move_range(gcmd, movepos)
             endstop = self._lookup_endstop(gcmd.get('ENDSTOP', None))
+            if not gcmd.get_int('SYNC', 1):
+                if endstop is None:
+                    raise gcmd.error("SYNC=0 homing is not possible with"
+                                     " this endstop")
+                self.start_background_homing(endstop, movepos, speed, accel,
+                                             is_probe, triggered,
+                                             check_trigger)
+                return
             self.do_homing_move(movepos, speed, accel, is_probe, triggered,
                                 check_trigger, endstop)
         elif gcmd.get_float('MOVE', None) is not None:

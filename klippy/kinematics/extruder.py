@@ -228,6 +228,9 @@ class ExtruderStepper:
         if self.needs_smoothed_model():
             extruder.use_smoothed_model()
     def sync_to_extruder(self, extruder_name):
+        if self.aux_stepper is not None:
+            # Let a background homing move of the stepper finish first
+            self.aux_stepper.wait_background()
         if (not extruder_name and self.extruder is None
                 and self.motion_queue is None):
             # Already following no extruder
@@ -441,10 +444,22 @@ class ExtruderStepper:
             if rotation_dist < 0.:
                 next_invert_dir = not orig_invert_dir
                 rotation_dist = -rotation_dist
+            def apply_change(rd=rotation_dist, inv=next_invert_dir):
+                self.stepper.set_rotation_distance(rd)
+                self.stepper.set_dir_inverted(inv)
+            aux = self.aux_stepper
+            if aux is not None and aux.defer_while_homing(apply_change):
+                # Keep one rotation distance for the whole homing move
+                if next_invert_dir != orig_invert_dir:
+                    rotation_dist = -rotation_dist
+                gcmd.respond_info(
+                    "%s '%s' rotation distance will be set to %0.6f"
+                    " when its background homing move ends"
+                    % (self.kind, self.name, rotation_dist))
+                return
             toolhead = self.printer.lookup_object('toolhead')
             toolhead.flush_step_generation()
-            self.stepper.set_rotation_distance(rotation_dist)
-            self.stepper.set_dir_inverted(next_invert_dir)
+            apply_change()
         else:
             rotation_dist, spr = self.stepper.get_rotation_distance()
         invert_dir, orig_invert_dir = self.stepper.get_dir_inverted()

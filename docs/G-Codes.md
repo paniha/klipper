@@ -467,7 +467,7 @@ changes the active hotend.
 #### HOME_EXTRUDER
 `HOME_EXTRUDER [EXTRUDER=<config_name>] DISTANCE=<distance>
 [SPEED=<speed>] [ACCEL=<accel>] [ENDSTOP=<name>]
-[STOP_ON_ENDSTOP=<check_type>]`: Move an extruder stepper
+[STOP_ON_ENDSTOP=<check_type>] [SYNC=0]`: Move an extruder stepper
 (the stepper of an [extruder](Config_Reference.md#extruder), or an
 [extruder_stepper](Config_Reference.md#extruder_stepper) or
 [manual_stepper](Config_Reference.md#manual_stepper)) up to DISTANCE
@@ -493,10 +493,27 @@ What moves depends on the stepper:
   the distance moved, so absolute extrusion and G92 offsets are not
   disturbed.
 - If it is unsynced, only that stepper moves, and its manual position
-  (see MANUAL_STEPPER) changes by the distance moved.
+  (see MANUAL_STEPPER) changes by the distance moved. With SYNC=0 the
+  move runs in the background (see below).
 
 Neither case checks min_extrude_temp or max_extrude_only_distance, and
 pressure advance is not applied to the move.
+
+With SYNC=0 (unsynced steppers only) the homing move runs in the
+background: the command returns at once, the move starts after the
+moves before it and runs alongside the ones after it, and the result
+is reported when it ends. Later MANUAL_STEPPER, HOME_EXTRUDER and
+SYNC_EXTRUDER_MOTION commands for the stepper wait for it, and the
+first of them fails with its error if the endstop did not trigger
+(`MANUAL_STEPPER STEPPER=<name> SYNC=1` waits on purpose). A rotation
+distance change for the stepper made meanwhile is applied when the
+move ends. An abort (such as a fast cancel) stops the move. M400 and
+G4 do not wait for it. Like other commands that need the print time,
+the command lets the moves queued before it come to a stop, but it
+does not wait for them. An endstop serves one homing move at a time.
+The steps are sent about half a second ahead, as for printing moves:
+if the host is blocked for longer than that, the move ends with an
+error (with host_stall_rescue) or the micro-controller shuts down.
 
 #### SET_FLOW_MULTIPLIERS
 `SET_FLOW_MULTIPLIERS [EXTRUDER=<config_name>]
@@ -556,7 +573,8 @@ returns to its own motion and can be moved with `MANUAL_STEPPER`
 (`MANUAL_STEPPER STEPPER=extruder` for the stepper of an
 `[extruder]`); its manual position continues from where it was synced,
 plus the distance the extruder moved it. While synced,
-`MANUAL_STEPPER` only accepts `ENABLE`.
+`MANUAL_STEPPER` only accepts `ENABLE`. The command waits for a
+background homing move of the stepper (see HOME_EXTRUDER).
 
 #### SET_STEPPER_ROTATION_DISTANCE
 `SET_STEPPER_ROTATION_DISTANCE STEPPER=<name> [DISTANCE=<distance>]`:
@@ -1177,7 +1195,10 @@ specified then the move will end early if an endstop event occurs. The
   completes without an endstop event stopping the move early.
 
 `ENDSTOP=<name>` selects another switch than the stepper's own
-endstop_pin (see HOME_EXTRUDER).
+endstop_pin (see HOME_EXTRUDER). With `SYNC=0` the homing move runs in
+the background, as described for HOME_EXTRUDER. A MANUAL_STEPPER
+command waits for a background homing move of the stepper before it
+does anything else.
 
 `MANUAL_STEPPER STEPPER=config_name GCODE_AXIS=[A-Z]
 [LIMIT_VELOCITY=<velocity>] [LIMIT_ACCEL=<accel>]
